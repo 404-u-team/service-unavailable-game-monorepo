@@ -28,6 +28,7 @@ class Settings(BaseSettings):
 	smtp_from: str = ""
 	smtp_username: str = ""
 	smtp_password: SecretStr = SecretStr("")
+	smtp_ssl: bool = False
 	smtp_starttls: bool = True
 	oidc_providers: dict[str, OIDCProvider] = {}
 

@@ -87,11 +87,13 @@ docker compose -f compose.stand.yaml config --quiet
 docker compose -f compose.stand.yaml up -d --build --wait
 ```
 
-In Nginx Proxy Manager Plus, add a Proxy Host for the domain in `APP_ORIGIN`. Set the scheme to **http**, the forward hostname to **service-unavailable**, and the forward port to **3000**. Choose a certificate on the SSL tab and enable **Force SSL**. Enable **WebSockets Support**. Send the whole host to the stand gateway. The gateway routes live upgrades directly to FastAPI and other requests to the Bun frontend, which forwards ordinary API calls. Only the gateway joins `intranet`. Bun, FastAPI and PostgreSQL use private networks. Compose publishes zero host ports. [Nginx Proxy Manager shared-network configuration](https://nginxproxymanager.com/advanced-config/)
+In Nginx Proxy Manager Plus, add a Proxy Host for the domain in `APP_ORIGIN`. Set the scheme to **http**, the forward hostname to `GATEWAY_ALIAS` (defaults to `service-unavailable`), and the forward port to **3000**. Choose a certificate on the SSL tab and enable **Force SSL**. Enable **WebSockets Support**. Send the whole host to the stand gateway. The gateway routes live upgrades directly to FastAPI and other requests to the Bun frontend, which forwards ordinary API calls. Only the gateway joins `intranet`. Bun, FastAPI and PostgreSQL use private networks. Compose publishes zero host ports. [Nginx Proxy Manager shared-network configuration](https://nginxproxymanager.com/advanced-config/)
+
+When running multiple stands on one host, set a distinct Compose project name for each stand and a distinct `GATEWAY_ALIAS` on the shared network. Use that alias as the upstream hostname for its proxy host.
 
 ```sh
 docker compose -f compose.stand.yaml ps
-docker compose -f compose.stand.yaml logs --tail=100 -f service-unavailable workbench core-api db
+docker compose -f compose.stand.yaml logs --tail=100 -f gateway workbench core-api db
 ```
 
 For updates, back up PostgreSQL, update the checkout and run the same `up -d --build --wait` command. FastAPI runs the additive database migration in a transaction under a PostgreSQL advisory lock before accepting requests. New stand databases start without development seed accounts.
@@ -106,7 +108,7 @@ docker compose -f compose.stand.yaml exec -T db pg_dump -U postgres -Fc core_api
 To restore into an empty stand database, stop the application services, restore the dump and start the stack again.
 
 ```sh
-docker compose -f compose.stand.yaml stop service-unavailable workbench core-api
+docker compose -f compose.stand.yaml stop gateway workbench core-api
 docker compose -f compose.stand.yaml exec -T db pg_restore --exit-on-error -U postgres -d core_api < service-unavailable-YYYY-MM-DD.dump
 docker compose -f compose.stand.yaml up -d --wait
 ```
@@ -155,7 +157,7 @@ one/two/four-primary write-scaling results.
 
 Select a mode and starting market in **New game**. The shared world requires a verified account and runs on a server clock in real time. Single-player campaigns use server-side simulation with pause and speed controls. Signed-in players keep single-player campaigns in their account and can download them as JSON. A guest can download a save or move the current campaign into an account from the in-game settings.
 
-For registration, configure `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM` and, if the relay requires authentication, `SMTP_USERNAME` and `SMTP_PASSWORD`. STARTTLS defaults to on. Set `PUBLIC_ORIGIN` to the browser origin in direct development, or use `APP_ORIGIN` for the stand. The stand gives only Core API an outbound network for mail delivery and OIDC.
+For registration, configure `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM` and, if the relay requires authentication, `SMTP_USERNAME` and `SMTP_PASSWORD`. STARTTLS defaults to on. For SMTP with TLS from connection start, set `SMTP_SSL=true` and use the relay's SMTPS port (usually 465). Set `PUBLIC_ORIGIN` to the browser origin in direct development, or use `APP_ORIGIN` for the stand. The stand gives only Core API an outbound network for mail delivery and OIDC.
 
 Optional `OIDC_PROVIDERS` is a JSON object keyed by provider. Each entry contains `name`, `issuer`, `client_id` and `client_secret`. Register `/api/auth/oidc/<provider>/callback` under the public origin. The provider must publish OIDC discovery and sign ID tokens using RS256. [OpenID Connect Core](https://openid.net/specs/openid-connect-core-1_0.html#IDTokenValidation)
 

@@ -50,8 +50,14 @@ def send_mail(address: str, subject: str, body: str) -> None:
     message["Subject"] = subject
     message.set_content(body)
     try:
-        with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=8) as server:
-            if settings.smtp_starttls:
+        if settings.smtp_ssl:
+            connection = smtplib.SMTP_SSL(
+                settings.smtp_host, settings.smtp_port, timeout=8, context=ssl.create_default_context()
+            )
+        else:
+            connection = smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=8)
+        with connection as server:
+            if settings.smtp_starttls and not settings.smtp_ssl:
                 server.starttls(context=ssl.create_default_context())
             if settings.smtp_username:
                 server.login(settings.smtp_username, settings.smtp_password.get_secret_value())
