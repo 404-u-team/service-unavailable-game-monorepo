@@ -1,5 +1,5 @@
 import { Activity, ArrowUpRight, BookOpen, Boxes, Cable, Database, Diamond, Gauge,
-  GitFork, HardDrive, House, Layers, List, Network, Radio, Server, Settings2, Wallet, Workflow } from '@lucide/svelte';
+  GitFork, HardDrive, House, Layers, List, Network, Radio, Server, Shield, Crosshair, Settings2, Wallet, Workflow } from '@lucide/svelte';
 import type { Kind } from './types';
 
 export const sections = {
@@ -8,6 +8,7 @@ export const sections = {
   monitor: { name: 'Telemetry', mobile: 'Monitor', icon: Activity, description: 'Performance and observability' },
   growth: { name: 'Growth', mobile: 'Growth', icon: ArrowUpRight, description: 'Campaigns and audience' },
   finance: { name: 'Finance', mobile: 'Finance', icon: Wallet, description: 'Balance, income and expenses' },
+  operations: { name: 'Operations', mobile: 'Operations', icon: Crosshair, description: 'DDoS attacks and activity' },
   events: { name: 'Events', mobile: 'Events', icon: List, description: 'Warnings and incident history' },
   product: { name: 'Product', mobile: 'Product', icon: Boxes, description: 'Features and releases' },
   guide: { name: 'Guide', mobile: 'Guide', icon: BookOpen, description: 'Tutorial and component reference' },
@@ -23,7 +24,7 @@ export const more: Section[] = ['product', 'finance', 'events', 'guide', 'saves'
 
 export const componentIcon = {
   source: Radio, balancer: GitFork, api: Server, database: Database, object_storage: Boxes, shard_router: Workflow, replica: Database,
-  cache: Layers, limiter: Gauge, queue: Cable, worker: Workflow, monitor: Network
+  cache: Layers, limiter: Gauge, filter: Shield, queue: Cable, worker: Workflow, monitor: Network
 } satisfies Record<Kind, typeof Server>;
 
 export const statusLabel = {

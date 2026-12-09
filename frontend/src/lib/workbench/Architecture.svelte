@@ -11,7 +11,7 @@
   import Configuration from './Configuration.svelte';
   import Forecast from './Forecast.svelte';
   import Select from '../controls/Select.svelte';
-  import { Alert, Badge, Button, Checkbox, Disclosure, Form, Switch, TextInput, Tooltip } from '@service-unavailable/ui';
+  import { Alert, Badge, Button, Checkbox, Disclosure, Form, Panel, Switch, TextInput, Tooltip } from '@service-unavailable/ui';
   import MigrationPanel from './MigrationPanel.svelte';
   import ShardKeys from './ShardKeys.svelte';
   import DeploymentComparison from './DeploymentComparison.svelte';
@@ -280,7 +280,7 @@
   const removed = $derived(viewingDraft ? draftBase.nodes.filter((node) => !topology.nodes.some((item) => item.id === node.id)) : []);
   const visibleGroups = $derived(diagram.groups.filter((item) => groupComponents(item, diagram.groups)
     .some((id) => topology.nodes.some((node) => node.id === id))));
-  const kinds = $derived((Object.keys(catalog.components) as Kind[]).filter((kind) => kind !== 'source'));
+  const kinds = $derived((Object.keys(catalog.components) as Kind[]).filter((kind) => kind !== 'source' && (kind !== 'filter' || game.mode === 'online')));
   const categories = ['Traffic', 'Compute', 'Data', 'Operations'];
   const edgeKey = (edge: Connection) => `${edge.source}:${edge.target}`;
   const visibleConnections = $derived.by(() => {
@@ -531,8 +531,8 @@
     }
   }
 
-  async function updateConfig(name: string, config: Record<string, Setting>) {
-    if (await edit((value) => ({ ...value, nodes: value.nodes.map((node) => node.id === selected ? { ...node, name, config } : node) }))) {
+  async function updateConfig(name: string, config: Record<string, Setting>, site_id: string | null = active?.site_id ?? null) {
+    if (await edit((value) => ({ ...value, nodes: value.nodes.map((node) => node.id === selected ? { ...node, name, config, site_id } : node) }))) {
       if (dialog === 'configuration') dialog = configurationReturn;
     } else editError = 'The server could not save this configuration. Check the values and retry.';
   }
@@ -1137,10 +1137,10 @@
     </div>
   </Modal>
 {:else if dialog === 'configuration' && active}
-  <Configuration serviceRoles={catalog.service_roles} operationNames={catalog.operations} workloads={game.snapshot.demand} engineering={game.engineering} component={active} daily={(viewingDraft ? game.draft_costs : game.component_costs)[active.id] ?? 0} storage={catalog.database_storage} {guideHref} definition={catalog.components[active.kind]} {busy} error={error || editError}
+  <Configuration filterProfiles={catalog.filter_profiles} locations={game.start_market ? catalog.start_markets : undefined} home={game.start_market} serviceRoles={catalog.service_roles} operationNames={catalog.operations} workloads={game.snapshot.demand} engineering={game.engineering} component={active} daily={(viewingDraft ? game.draft_costs : game.component_costs)[active.id] ?? 0} storage={catalog.database_storage} {guideHref} definition={catalog.components[active.kind]} {busy} error={error || editError}
     close={() => dialog = configurationReturn} apply={updateConfig} onEdited={(changed) => changedConfig = changed}
-    preview={(name, config) => api<Review>(`/${game.id}/draft/review`, 'POST', { revision: game.revision, topology:
-      { ...topology, nodes: topology.nodes.map((node) => node.id === selected ? { ...node, name, config } : node) } })} />
+    preview={(name, config, site_id) => api<Review>(`/${game.id}/draft/review`, 'POST', { revision: game.revision, topology:
+      { ...topology, nodes: topology.nodes.map((node) => node.id === selected ? { ...node, name, config, site_id } : node) } })} />
 {:else if dialog === 'connect'}
   <Modal title={replacedEdge ? t("Reconnect components") : t("Connect components")} close={() => { dialog = undefined; editError = ''; }}>
     <Form id="connect-components" class="stack" onsubmit={(event) => { event.preventDefault(); if (target) void connect({ source, target }, replacedEdge); }}>
@@ -1214,6 +1214,17 @@
         {/each}</ul>
       {/if}
       {#each review.warnings as warning}<p class="notice warn">{message(warning)}</p>{/each}
+        {#if review.filter_comparison}
+          {@const comparison = review.filter_comparison}
+          <Panel>
+            {#snippet header()}<h3>{t('DDoS defense comparison')}</h3>{/snippet}
+            <div class="stack">
+              <p class="muted">{t('Same demand with {0} simulated req/s.', [num(comparison.synthetic_rps)])}</p>
+              <p>{t('Availability')} · {pct(comparison.availability_before, 1)} → {pct(comparison.availability_after, 1)}</p>
+              <p>{t('Errors')} · {rps(comparison.errors_before)} → {rps(comparison.errors_after)}</p>
+            </div>
+          </Panel>
+        {/if}
         {#if review.forecast}
           <div data-tutorial={guideTarget.capacityForecast}><Forecast forecast={review.forecast} /></div>
           {#each Object.entries(review.forecast.databases ?? {}) as [id, database] (id)}

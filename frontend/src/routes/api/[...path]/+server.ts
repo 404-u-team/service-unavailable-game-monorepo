@@ -3,6 +3,10 @@ import { MAX_SAVE_BYTES } from '#lib/save-limit.ts';
 import type { RequestHandler } from './$types';
 
 const proxy: RequestHandler = async ({ request, params, url }) => {
+  const origin = request.headers.get('origin');
+  if (origin && !['GET', 'HEAD'].includes(request.method) && origin !== url.origin) {
+    return Response.json({ detail: 'This request must come from the game.' }, { status: 403 });
+  }
   const path = params.path.split('/').map(encodeURIComponent).join('/');
   const target = new URL(`/api/${path}${url.search}`, CORE_API_URL);
   const headers = new Headers();
@@ -47,7 +51,7 @@ const proxy: RequestHandler = async ({ request, params, url }) => {
       signal: AbortSignal.timeout(15_000)
     });
     const result = new Headers({ 'Cache-Control': 'no-store' });
-    for (const key of ['content-type', 'content-disposition', 'x-content-type-options', 'x-game-error-code', 'x-game-error-values']) {
+    for (const key of ['content-type', 'location', 'content-disposition', 'x-content-type-options', 'x-game-error-code', 'x-game-error-values']) {
       const value = upstream.headers.get(key);
       if (value) result.set(key, value);
     }

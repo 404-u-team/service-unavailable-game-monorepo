@@ -14,13 +14,16 @@
   import { num, pct, preciseMoney, rps } from '../format';
   import type { Catalog, Component, Definition, Review, Setting } from '../types';
 
-  let { component, definition, busy, error, close, apply, preview, guideHref, onEdited, daily, storage, engineering = [], serviceRoles = {}, operationNames = {}, workloads = {} }: {
+  let { component, definition, busy, error, close, apply, preview, guideHref, onEdited, daily, storage, engineering = [], serviceRoles = {}, operationNames = {}, workloads = {}, locations, home, filterProfiles }: {
+    filterProfiles?: Catalog['filter_profiles'];
+    locations?: Record<string, string>; home?: string | null;
     serviceRoles?: Record<string, string[]>; operationNames?: Record<string, string>; workloads?: Record<string, number>;
     engineering?: import('../types').Research[];
     component: Component; definition: Definition; daily: number; storage: Catalog["database_storage"]; guideHref: string; busy: boolean; error: string;
-    onEdited?: (changed: boolean) => void; close: () => void; preview: (name: string, settings: Record<string, Setting>) => Promise<Review>; apply: (name: string, settings: Record<string, Setting>) => void;
+    onEdited?: (changed: boolean) => void; close: () => void; preview: (name: string, settings: Record<string, Setting>, site: string | null) => Promise<Review>; apply: (name: string, settings: Record<string, Setting>, site: string | null) => void;
   } = $props();
   let name = $state('');
+  let site = $state('');
   let estimate = $state<Review>();
   let previewError = $state('');
   let estimating = $state(false);
@@ -29,7 +32,7 @@
   let includeLegacy = $state(true);
   let values = $state<Record<string, Setting>>({});
   const initial = $derived({ name: component.name, values: Object.fromEntries(Object.entries(definition.fields).map(([key, field]) => [key, component.config[key] ?? field.default])) });
-  function initialize() { name = initial.name; values = initial.values; }
+  function initialize() { name = initial.name; values = initial.values; site = component.site_id ?? ''; }
   initialize();
   const legacy = $derived(Object.fromEntries(Object.entries(component.config).filter(([key]) => !definition.fields[key])));
   function nextValues() {
@@ -52,7 +55,7 @@
     estimating = true;
     previewError = '';
     try {
-      const result = await preview(name, nextValues());
+      const result = await preview(name, nextValues(), site || null);
       if (version === previewVersion) {
         estimate = result;
         await tick();
@@ -89,7 +92,7 @@
 <Modal title={t("Component configuration")} subtitle={t(component.name)} {close} wide>
   <div class="configuration-grid">
     <Form id="configure-component" oninput={resetPreview}
-      onsubmit={(event) => { event.preventDefault(); if (!busy && valid) apply(name, nextValues()); }}>
+      onsubmit={(event) => { event.preventDefault(); if (!busy && valid) apply(name, nextValues(), site || null); }}>
       {#if error}<Alert tone="danger" announce="assertive">{message(error)}</Alert>{/if}
 
       <Panel aria-label={t('Component settings')}>
@@ -98,6 +101,15 @@
           <FormField label={t('Component name')}>
             {#snippet children(field)}<TextInput {...field} bind:value={name} maxlength={60} required />{/snippet}
           </FormField>
+          {#if locations && !['source', 'database'].includes(component.kind)}
+            <FormField label={t('Placement')} hint={t('A second location changes request routes and operating costs.')}>
+              {#snippet children(field)}
+                <Select {...field} label={t('Placement')} value={site || 'home'}
+                  onchange={(value) => { site = value === 'home' ? '' : value; resetPreview(); }}
+                  options={[{ value: 'home', label: t('Home location') }, ...Object.entries(locations).filter(([key]) => key !== home).map(([value, name]) => ({ value, label: t(name) }))]} />
+              {/snippet}
+            </FormField>
+          {/if}
           {#if presets.length}
             {@const label = t(component.kind === 'api' ? 'Instance size' : 'Preset')}
             <FormField {label}>
@@ -114,6 +126,18 @@
         </div>
       </Panel>
 
+      {#if component.kind === 'filter' && filterProfiles?.[String(values.profile)]}
+        {@const profile = filterProfiles[String(values.profile)]}
+        <Panel>
+          {#snippet header()}<h3>{t('Filter profile')}</h3>{/snippet}
+          <div class="form-grid">
+            <Stat compact label={t('Inspection capacity')} value={rps(profile.capacity)} />
+            <Stat compact label={t('Effectiveness')} value={pct(profile.effectiveness)} />
+            <Stat compact label={t('False positives')} value={pct(profile.false_positive, 2)} />
+            <Stat compact label={t('Operating cost')} value={t('{0}/day', [preciseMoney(profile.daily)])} />
+          </div>
+        </Panel>
+      {/if}
       {#if resources.length}
         <Panel aria-label={t('Resources and capacity')}>
           {#snippet header()}<h3>{t('Resources and capacity')}</h3>{/snippet}

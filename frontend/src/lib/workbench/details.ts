@@ -1,6 +1,7 @@
 import type { Kind, Migration } from '../types';
 
 export const componentNotes: Record<Kind, [string, string, string]> = {
+  filter: ['Put an ingress filter between the traffic source and an API or balancer.', 'Profiles have different inspection capacities and operating costs.', 'Link the ingress to monitoring to detect unusual inbound traffic.'],
   source: ['The service always has one traffic source. Demand grows with audience, campaigns, and releases.', 'Start with a balancer or limiter when you need more control over incoming load.', 'A source with no path to an API and primary database cannot serve write requests.'],
   balancer: ['Requires an API target to deliver requests.', 'Use multiple API targets for redundancy. Weighted capacity directs more traffic to larger instances.', 'One target leaves the service vulnerable to a single API instance failure.'],
   api: ['Link a primary database for writes and persistent reads.', 'Add a cache for repeated reads, a read replica to offload the primary, or a queue for background work.', 'More API instances cannot resolve downstream database saturation.'],

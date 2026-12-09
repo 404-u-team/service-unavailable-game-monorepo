@@ -122,7 +122,7 @@ docker run --rm --network intranet --entrypoint bun service-unavailable-stand-wo
 
 The [Core API reference](backend/core_api/README.md) describes persistence, clock behavior, component routing, forecasts, and the REST endpoints. [Messenger economy and balance](backend/core_api/BALANCE.md) explains monetization, regional demand, and the 35-day simulation results. Interactive API documentation is served at [http://localhost:8000/docs](http://localhost:8000/docs).
 
-Messenger is playable at three difficulty settings. The other product scenarios are shown as unavailable. Choose English or Russian under Settings. The preference is saved in the browser.
+Messenger is playable at three difficulty settings in single-player and in the shared world. The Live Streaming prototype is available in single-player. The other product scenarios are shown as unavailable. Choose English or Russian under Settings. The preference is saved in the browser.
 
 ## Architecture editor
 
@@ -151,6 +151,16 @@ engineering walkthrough. See [Engineering mechanics and balance](backend/core_ap
 for operation routing, migration assumptions, save compatibility and measured
 one/two/four-primary write-scaling results.
 
+## Accounts and the shared world
+
+Select a mode and starting market in **New game**. The shared world requires a verified account and runs on a server clock in real time. Single-player campaigns use server-side simulation with pause and speed controls. Signed-in players keep single-player campaigns in their account and can download them as JSON. A guest can download a save or move the current campaign into an account from the in-game settings.
+
+For registration, configure `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM` and, if the relay requires authentication, `SMTP_USERNAME` and `SMTP_PASSWORD`. STARTTLS defaults to on. Set `PUBLIC_ORIGIN` to the browser origin in direct development, or use `APP_ORIGIN` for the stand. The stand gives only Core API an outbound network for mail delivery and OIDC.
+
+Optional `OIDC_PROVIDERS` is a JSON object keyed by provider. Each entry contains `name`, `issuer`, `client_id` and `client_secret`. Register `/api/auth/oidc/<provider>/callback` under the public origin. The provider must publish OIDC discovery and sign ID tokens using RS256. [OpenID Connect Core](https://openid.net/specs/openid-connect-core-1_0.html#IDTokenValidation)
+
+The realtime cutover hides pre-realtime server campaigns. Back up PostgreSQL and set `PURGE_LEGACY_GAMES=true` during the intended cutover to remove those campaigns and their action histories. New campaigns and users remain in the database. [Realtime design and release rules](docs/realtime/README.md)
+
 ## Portable saves
 
-In **Saved games**, select **Export** to download a JSON file. In another browser or on another device, open **Saved games**, select **Import save**, choose the file, and check the preview. **Import as new save** creates a new copy each time. The file limit is 8 MB. A running save resumes from its exported simulation time when imported. To freeze the game at that point, pause before exporting.
+For a single-player campaign in **Saved games**, select **Export** to download a JSON file. In another browser or on another device, open **Saved games**, select **Import save**, choose the file, and check the preview. **Import as new save** creates a new copy each time. The file limit is 8 MB. A running save resumes from its exported simulation time when imported. To freeze the game at that point, pause before exporting.

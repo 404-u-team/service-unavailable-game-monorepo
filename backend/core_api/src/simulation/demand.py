@@ -1,3 +1,4 @@
+from src.simulation.realtime import market_event
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
@@ -75,6 +76,8 @@ def game_minute(game: Game) -> int:
 
 
 def active_markets(game: Game) -> set[str]:
+    if game.start_market:
+        return {game.start_market} | game.launched_markets
     active = {"europe"} | game.launched_markets
     if product_settings(game).north_america:
         active.add("north_america")
@@ -97,6 +100,11 @@ def adoption(game: Game, region: str) -> float:
 
 
 def regional_audience(game: Game, audience: float) -> list[tuple[str, float]]:
+    if game.start_market:
+        return [
+            (key, audience * game.market_audience.get(key, 0) / max(1, game.audience))
+            for key in sorted(active_markets(game))
+        ]
     populations = {**game.market_audience, "north_america": game.north_america_audience}
     markets = active_markets(game)
     regional_total = sum(populations.values())
@@ -118,7 +126,9 @@ def regional_audience(game: Game, audience: float) -> list[tuple[str, float]]:
 
 def acquire(game: Game, region: str, users: float) -> None:
     game.audience += users
-    if region == "north_america":
+    if game.start_market:
+        game.market_audience[region] = game.market_audience.get(region, 0) + users
+    elif region == "north_america":
         game.north_america_audience += users
     elif region != "europe":
         game.market_audience[region] = game.market_audience.get(region, 0) + users
@@ -196,7 +206,8 @@ def ad_forecast(game: Game, intensity: AdIntensity) -> AdForecast:
         active = daily_active_users(game, population, region) * eligible_share
         filled = filled_impressions(active, params)
         impressions += filled
-        value += filled * params["cpm"] * region["ad_value"] / 1000
+        localized_value = adoption(game, region_id) if game.start_market else 1
+        value += filled * params["cpm"] * region["ad_value"] * localized_value / 1000
     return AdForecast(
         impressions,
         value,
@@ -243,6 +254,11 @@ def workload(
             ]
         )
     }
+    if game.scenario == "streaming":
+        hour = game_minute(game) % MINUTES_PER_DAY / 60
+        peak = max(0, 1 - abs(hour - 19) / 3)
+        base_rates["stream"] *= 1 + 4 * peak
+        base_rates["broadcast"] *= 1 + 2 * peak
     if any(physical_media(game).values()):
         base_rates["download"] = OPERATIONS["download"]["rate"]
     fast_subscribers = sum(
@@ -282,6 +298,7 @@ def workload(
     expected_application = [0.0] * len(expected)
     base_rps = sum(base_rates.values()) * engagement * scenario["activity"]
     weekday_start = utc_minute - utc_minute % MINUTES_PER_DAY
+    wave_market, wave_start, wave_end = market_event(game.world_tick) if game.mode == "online" else ("", 0, 0)
     for region_id, population in regions:
         region = REGIONS[region_id]
         profile = activity(region, utc_minute)
@@ -300,6 +317,8 @@ def workload(
             if (allocation := plan.allocations.get(region_id))
         )
         regional_lift = 1 + targeted + legacy_campaign + event + boost
+        if region_id == wave_market and wave_start <= game.world_tick < wave_end:
+            regional_lift *= 1.18
         audience_activity = profile * (population * regional_lift + arrival_load)
         active_users = daily_active_users(game, population, region)
         population_activity += audience_activity
@@ -307,7 +326,7 @@ def workload(
         region_ads = daily_ad_revenue = 0.0
         if ad_params:
             mean_profile = sum(region["profile"]) / len(region["profile"])
-            price = ad_params["cpm"] * region["ad_value"] / 1000
+            price = ad_params["cpm"] * region["ad_value"] * (adoption(game, region_id) if game.start_market else 1) / 1000
             daily_impressions = filled_impressions(
                 active_users * eligible_share, ad_params
             )

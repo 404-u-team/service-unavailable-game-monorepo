@@ -10,6 +10,7 @@ from src.simulation.catalog import (
     defaults,
 )
 from src.simulation.models import Edge, Kind, Node, Position, Topology
+from src.simulation.realtime import FILTER_PROFILES, MARKETS
 
 
 class RuleError(ValueError):
@@ -64,6 +65,11 @@ def inspect_graph(topology: Topology) -> Graph:
     sources = [node.id for node in nodes.values() if node.kind == "source"]
     if len(sources) != 1 or sources[0] != "traffic":
         raise RuleError("Keep the original traffic source.")
+    sites = {node.site_id for node in nodes.values() if node.site_id}
+    if len(sites) > 1 or not sites <= MARKETS.keys():
+        raise RuleError("Choose one additional infrastructure location.")
+    if any(node.site_id and node.kind in {"source", "database"} for node in nodes.values()):
+        raise RuleError("The traffic source and primary databases stay at the home location.")
     for node in nodes.values():
         fields = COMPONENTS[node.kind]["fields"]
         for key, value in node.config.items():
@@ -222,7 +228,7 @@ def deployment_warnings(graph: Graph) -> list[str]:
             warnings.append(
                 f"{node.name} is disconnected and will still incur operating costs."
             )
-        elif node.kind in {"api", "limiter", "balancer"} and node.id not in writes:
+        elif node.kind in {"api", "limiter", "filter", "balancer"} and node.id not in writes:
             warnings.append(
                 f"{node.name} has no write path. Route traffic to an API connected to a primary database or a shard router."
             )
@@ -261,6 +267,8 @@ def config(node: Node) -> dict:
 
 def daily_cost(node: Node) -> float:
     cfg = config(node)
+    if node.kind == "filter":
+        return FILTER_PROFILES[cfg["profile"]][4]
     base = COMPONENTS[node.kind]["monthly"] / DAYS_PER_MONTH
     if not cfg:
         return base
@@ -291,7 +299,7 @@ def daily_cost(node: Node) -> float:
 
 
 def topology_cost(topology: Topology) -> float:
-    return round(sum(daily_cost(node) for node in topology.nodes), 2)
+    return round(sum(daily_cost(node) for node in topology.nodes) + 12 * len({n.site_id for n in topology.nodes if n.site_id}), 2)
 
 
 def diff(before: Topology, after: Topology) -> dict[str, list[str]]:
@@ -316,6 +324,7 @@ def diff(before: Topology, after: Topology) -> dict[str, list[str]]:
             and (
                 n.kind != old[n.id].kind
                 or n.name != old[n.id].name
+                or n.site_id != old[n.id].site_id
                 or config(n) != config(old[n.id])
                 or before.shard_owners.get(n.id) != after.shard_owners.get(n.id)
             )
@@ -332,9 +341,16 @@ def diff(before: Topology, after: Topology) -> dict[str, list[str]]:
 
 def install_cost(before: Topology, after: Topology) -> float:
     old = {n.id: n for n in before.nodes}
-    cost = 0.0
+    sites_before = {node.site_id for node in before.nodes if node.site_id}
+    sites_after = {node.site_id for node in after.nodes if node.site_id}
+    cost = 125.0 * len(sites_after - sites_before)
     for node in after.nodes:
         previous = old.get(node.id)
+        if node.kind == "filter":
+            price = FILTER_PROFILES[config(node)["profile"]][3]
+            previous_price = FILTER_PROFILES[config(previous)["profile"]][3] if previous else 0
+            cost += max(0, price - previous_price)
+            continue
         cost += max(0, daily_cost(node) - (daily_cost(previous) if previous else 0)) * 4
     return round(cost, 2)
 

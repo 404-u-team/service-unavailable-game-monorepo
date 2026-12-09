@@ -1,13 +1,13 @@
 import type { TutorialProgress } from './workbench/onboarding';
 
-export type Kind = 'source' | 'balancer' | 'api' | 'database' | 'object_storage' | 'shard_router' | 'replica' | 'cache' | 'limiter' | 'queue' | 'worker' | 'monitor';
+export type Kind = 'source' | 'balancer' | 'api' | 'database' | 'object_storage' | 'shard_router' | 'replica' | 'cache' | 'limiter' | 'filter' | 'queue' | 'worker' | 'monitor';
 export const speeds = [0, 1, 3, 5, 10, 20, 50] as const;
 export type Speed = typeof speeds[number];
 export const difficulties = ['beginner', 'standard', 'expert'] as const;
 export type Difficulty = typeof difficulties[number];
 export type Point = { x: number; y: number };
 export type Setting = string | number;
-export type Component = { id: string; kind: Kind; name: string; position: Point; config: Record<string, Setting> };
+export type Component = { id: string; kind: Kind; name: string; position: Point; site_id?: string | null; config: Record<string, Setting> };
 export type Connection = { source: string; target: string };
 export type Topology = { nodes: Component[]; edges: Connection[]; shard_owners?: Record<string, Record<string, string>> };
 export type DiagramGroup = { id: string; name: string; members: string[]; collapsed: boolean };
@@ -25,7 +25,7 @@ export type DatabaseTelemetry = {
 };
 export type Research = { id: string; state: 'unavailable' | 'available' | 'developing' | 'completed'; remaining: number };
 export type ResearchDefinition = { name: string; cost: number; duration: number; prereq: string[]; description: string; unlocks: string; advantages: string; tradeoffs: string; guide: string };
-export type ComponentMetrics = {
+export type ComponentMetrics = { observed_synthetic_rps?: number | null; filtered_rps?: number | null;
   completed_operations?: Record<string, number>; service_errors?: number | null; service_latency?: number | null;
   operations?: Record<string, number>; service_role?: string | null; data_domain?: string | null; partition_share?: number | null; daily_cost?: number; autoscaling?: string | null;
   status: 'healthy' | 'warning' | 'overloaded' | 'failed' | 'idle';
@@ -49,7 +49,8 @@ export type Incident = {
   cause: string | null; target: string | null; resolution: string | null; failed_requests: number; acknowledged: boolean;
 };
 export type Settings = { reduced_motion: boolean; show_tutorial: boolean; show_objectives?: boolean };
-export type Save = { id: string; name: string; scenario: string; tick: number; day: number; audience: number; balance: number; saved_at: string };
+export type GameMode = 'solo' | 'online';
+export type Save = { mode: GameMode; start_market: string | null; id: string; name: string; scenario: string; tick: number; day: number; audience: number; balance: number; saved_at: string };
 export type RevenueSources = { advertising: number; subscriptions: number; legacy: number };
 export type OperatingCosts = { infrastructure: number; traffic: number; payments: number; legacy: number };
 export type FinancePoint = { tick: number; revenue: RevenueSources; expenses: OperatingCosts; cash_received: number; daily_active_users: number; ad_impressions: number };
@@ -64,9 +65,9 @@ export type ProductSettings = {
   north_america: boolean;
 };
 export type AdEstimate = { impressions: number; revenue: number; satisfaction_impact: number; churn_impact: number };
-export type Economy = { balance: number; revenue: number; operating: number; development: number; marketing: number; deployment: number; profit: number; daily_infrastructure: number; daily_revenue: number; daily_operating: number; daily_profit: number;
+export type Economy = { operations: number; operation_refunds: number; balance: number; revenue: number; operating: number; development: number; marketing: number; deployment: number; profit: number; daily_infrastructure: number; daily_revenue: number; daily_operating: number; daily_profit: number;
   daily_total_expenses: number; daily_net_profit: number;
-  recent_purchases: { development: number; marketing: number; deployment: number };
+  recent_purchases: { development: number; marketing: number; deployment: number; operations: number };
   purchases: [number, Economy['recent_purchases']][];
   revenue_sources: RevenueSources; daily_sources: RevenueSources; operating_costs: OperatingCosts; daily_costs: OperatingCosts;
   starting_capital: number; cash_received: number; subscription_cash: number; deferred_subscription_revenue: number; daily_active_users: number;
@@ -80,7 +81,7 @@ export type Feature = {
   infrastructure: { id: string; description: string; met: boolean }[];
 };
 export type Campaign = { id: string; regions?: string[]; remaining: number; progress: number; region: string | null; budget: number | null; acquired: number | null };
-export type Market = { id: string; name: string; population: number; potential: number; language: string; language_weights: Record<string, number>; language_benefits: Record<string, number>; cost: number; duration: number; remaining: number; stage: 'planned' | 'developing' | 'ready' | 'active' };
+export type Market = { leaders: { name: string; share: number; bot: boolean }[]; required_language: string | null; registered: number | null; occupied: number | null; unavailable: number | null; launch_ready: boolean; id: string; name: string; population: number; potential: number; language: string; language_weights: Record<string, number>; language_benefits: Record<string, number>; cost: number; duration: number; remaining: number; stage: 'planned' | 'developing' | 'ready' | 'active' };
 export type ProductLanguage = { name: string; cost: number; duration: number; ready: boolean; remaining: number };
 export type CampaignPlan = {
   region: string; budget: number; duration: number; acquired: number; cost_per_user: number | null;
@@ -103,6 +104,8 @@ export type Migration = {
 export type MigrationResource = 'cpu' | 'memory' | 'storage' | 'network';
 export type MigrationUpgrade = { side: 'production' | 'destination'; node_id: string; field: MigrationResource; value: number };
 export type Game = Save & {
+  market_event: { market: string; starts_at: string; ends_at: string } | null;
+  processed_through: string | null; next_tick_at: string | null; server_now: string | null;
   engineering: Research[]; engineering_lesson: number;
   migration: Migration | null; shard_keys?: Record<string, string[]>; draft_shard_keys?: Record<string, string[]>;
   start_minute: number; speed: Speed; difficulty: Difficulty; satisfaction: number; production: Topology; draft: Topology | null; revision: number;
@@ -117,6 +120,8 @@ export type Scenario = { name: string; available: boolean; description: string }
 export type FeatureDefinition = { name: string; cost: number; duration: number; appeal: number; operation: string | null; prereq: string[]; requires: Kind[]; infrastructure: string[] };
 export type CampaignDefinition = { name: string; cost: number; duration: number; audience: number; spike: number; description: string };
 export type Catalog = {
+  filter_profiles: Record<string, { capacity: number; effectiveness: number; false_positive: number; install: number; daily: number }>;
+  start_markets: Record<string, string>;
   service_roles: Record<string, string[]>; operation_domains: Record<string, string>;
   engineering: Record<string, ResearchDefinition>;
   diagram_layout: true;
@@ -137,6 +142,7 @@ export type DatabaseForecast = {
 };
 export type Forecast = { rps: Interval; latency: Interval; availability: Interval; audience: Interval; confidence: 'low' | 'medium' | 'high'; plan?: CampaignPlan | null; databases?: Record<string, DatabaseForecast> };
 export type Review = {
+  filter_comparison?: { synthetic_rps: number; availability_before: number; availability_after: number; errors_before: number; errors_after: number } | null;
   migration_ticks?: number; migration_cost?: number; migration_media_sources?: Record<string, number>; migration_media_target?: string | null; migration_database_sources?: Record<string, number>;
   revision: number; errors: string[]; warnings: string[]; changes: Record<string, string[]>;
   details: { component: string; field: string; before: Setting; after: Setting }[];

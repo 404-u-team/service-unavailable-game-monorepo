@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { apiMessage, message, t } from '#lib/i18n.svelte.ts';
+  import Operations from '#lib/workbench/Operations.svelte';
+  import { accountApi, type Account } from '#lib/account.ts';
+  import { apiMessage, locale, message, t } from '#lib/i18n.svelte.ts';
   import { onMount, untrack } from 'svelte';
   import { beforeNavigate, goto } from '$app/navigation';
   import { page } from '$app/state';
@@ -66,6 +68,7 @@
     }
   }
 
+  let profile = $state<Account | null>();
   let catalog = $state<Catalog>();
   let error = $state('');
   let connection = $state('');
@@ -88,7 +91,7 @@
   const id = $derived(page.params.id ?? '');
   const section = $derived.by((): Section => {
     const key = page.url.searchParams.get('view') || 'build';
-    return Object.hasOwn(sections, key) && key !== 'saves' ? key as Section : 'build';
+    return Object.hasOwn(sections, key) && key !== 'saves' && (key !== 'operations' || game?.mode === 'online') ? key as Section : 'build';
   });
   const link = (target: Section, focus?: string) => `/game/${id}?view=${target}${focus ? `&component=${encodeURIComponent(focus)}` : ''}`;
   function navItems(items: Section[], compact = false): NavItem[] {
@@ -124,6 +127,7 @@
   ];
 
   onMount(() => {
+    void accountApi<Account | null>('/me').then((value) => profile = value).catch(() => {});
     mounted = true;
     const media = matchMedia('(max-width: 850px)');
     const resize = () => compact = media.matches;
@@ -224,7 +228,7 @@
   }
 
   function speed(value: Speed) {
-    if (game && game.speed !== value) void act('/clock', { speed: value }, 'PUT');
+    if (game && game.mode !== 'online' && game.speed !== value) void act('/clock', { speed: value }, 'PUT');
   }
 
   function shortcuts(event: KeyboardEvent) {
@@ -236,7 +240,7 @@
       void save();
       return;
     }
-    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || openDialog()) return;
+    if (game.mode === 'online' || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || openDialog()) return;
     if (event.code === 'Space' && !target?.closest('button, a, summary, [role=button]')) {
       event.preventDefault();
       speed(game.speed ? 0 : lastSpeed);
@@ -341,7 +345,7 @@
     {#if game}
       <NavTabs class="primary-nav" label={t('Primary navigation')} items={navItems(primary)} />
       <div class="controls row">
-        <Badge tone="success" class="online"><i class="dot"></i>{game.speed ? t("Live") : t("Paused")}</Badge>
+        {#if game.mode !== 'online'}<Badge tone="success" class="online"><i class="dot"></i>{game.speed ? t("Live") : t("Paused")}</Badge>{/if}
         <a class="balance" data-tutorial={target.balance} href={link('finance')} title={t('Cash balance and daily operating profit')} aria-label={t('Finance')}>
           <strong>{money(game.economy.balance)}</strong>
           <span class:positive={game.economy.daily_profit > 0} class:negative={game.economy.daily_profit < 0}>
@@ -349,6 +353,11 @@
             {t('{0}/day', [(game.economy.daily_profit > 0 ? '+' : '') + preciseMoney(game.economy.daily_profit)])}
           </span>
         </a>
+        {#if game.mode === 'online'}
+          <span class="time world-clock mono" data-tutorial={target.clock}>{game.next_tick_at
+            ? t('Next tick: {0}', [new Date(game.next_tick_at).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' })])
+            : t('Synchronizing world…')}</span>
+        {:else}
         <div class="speed-group row" data-tutorial={target.clock} role="group" aria-label={t('Game speed')}>
           {#each speedOptions as option (option.value)}
             <Button aria-disabled={busy} aria-pressed={game.speed === option.value} aria-label={t(option.label)}
@@ -358,6 +367,7 @@
           {/each}
         </div>
         <span class="time mono">{game.snapshot.demand_overview ? t('Day {0} / {1}', [game.snapshot.demand_overview.day, minuteClock(game.snapshot.demand_overview.utc_minute)]) : when(game.tick)}</span>
+        {/if}
         <Button iconOnly class="quick-save" title={t("Save game (Ctrl/Cmd + S)")} aria-label={t("Save game")} aria-disabled={busy} onclick={save}><SaveIcon size={15} /></Button>
       </div>
     {/if}
@@ -372,8 +382,11 @@
       <div class="row"><Button variant="primary" onclick={() => open(id)}>{t("Retry connection")}</Button><Button href="/?view=saves">{t("Saved games")}</Button></div>
     </main>
   {:else}
-    <NavTabs class="rail" variant="rail" label={t('Workbench navigation')} items={navItems([...desktop, 'saves'])} icon={navIcon} />
+    <NavTabs class="rail" variant="rail" label={t('Workbench navigation')} items={navItems([...desktop.slice(0, 4), ...(game.mode === 'online' ? ['operations' as const] : []), ...desktop.slice(4), 'saves'])} icon={navIcon} />
     <div class="main-area">
+      {#if profile === null && game.mode === 'solo' && section === 'settings'}
+        <div class="guest-save"><Button href={`/?view=account&save=${encodeURIComponent(game.id)}`}>{t('Save to account')}</Button></div>
+      {/if}
       {#key `${game.id}:${section}`}
         {#if section === 'build'}
           <Architecture bind:this={architecture} {game} {catalog} {act} {busy} {error} tutorial={tutorialEnabled} tutorialSelect={currentView.target === target.api}
@@ -382,6 +395,8 @@
             retryDiagram={() => { if (game) void layout?.retry(game.diagram); }} savedDiagram={pendingDiagram ?? game.diagram}
             focusId={page.url.searchParams.get('component') ?? undefined}
             openConfiguration={page.url.searchParams.get('configure') === '1'} guideHref={link('guide')} />
+        {:else if section === 'operations'}
+          <Operations {game} {catalog} {link} />
         {:else}
           <Dashboard bind:this={workbench} {section} {game} {catalog} {link} {act} {busy} {error} {toasts} tutorialAction={guide} />
         {/if}
@@ -425,6 +440,7 @@
     position: sticky; top: 65px; align-self: start; height: calc(100dvh - 65px);
     overflow: auto; background: var(--sui-inset); border-inline-end: 1px solid var(--sui-border); padding: 12px 5px;
   }
+  .guest-save { padding: 12px 16px 0; }
   .main-area { position: relative; min-width: 0; }
   .fallback { grid-column: 1 / -1; padding: 32px; max-width: 680px; }
 
@@ -450,6 +466,7 @@
     .controls { gap: 3px; }
     .balance strong { font-size: 12px; }
     .main-area { grid-column: 1; }
+    .world-clock { display: inline-flex; font-size: 10px; padding-inline: 6px; }
     .game > :global(.mobile-navigation) {
       position: fixed; inset: auto 0 0; z-index: var(--layer-workbench-navigation); display: flex;
       padding: 6px 8px calc(6px + env(safe-area-inset-bottom)); background: var(--background); border-top: 1px solid var(--border);

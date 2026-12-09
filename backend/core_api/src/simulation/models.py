@@ -14,10 +14,12 @@ Kind = Literal[
     "replica",
     "cache",
     "limiter",
+    "filter",
     "queue",
     "worker",
     "monitor",
 ]
+GameMode = Literal["solo", "online"]
 Speed = Literal[0, 1, 3, 5, 10, 20, 50]
 Difficulty = Literal["beginner", "standard", "expert"]
 NodeId = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9_-]{1,48}$")]
@@ -50,6 +52,7 @@ class Node(Model):
     kind: Kind
     name: Name
     position: Position
+    site_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     config: dict[str, Setting] = Field(default_factory=dict, max_length=20)
 
 
@@ -159,6 +162,8 @@ class DatabaseTelemetry(Model):
 
 
 class ComponentMetrics(Model):
+    observed_synthetic_rps: float | None = None
+    filtered_rps: float | None = None
     status: Literal["healthy", "warning", "overloaded", "failed", "idle"]
     rps: float
     throughput: float
@@ -256,10 +261,11 @@ class OneTimeCosts(Model):
     development: float = 0
     marketing: float = 0
     deployment: float = 0
+    operations: float = 0
 
     @property
     def total(self) -> float:
-        return self.development + self.marketing + self.deployment
+        return self.development + self.marketing + self.deployment + self.operations
 
 
 class FinanceSample(Model):
@@ -419,6 +425,12 @@ class AutoscaleState(Model):
     pressure_ticks: int = Field(default=0, ge=0, le=2)
 
 
+class MarketLeader(Model):
+    name: Name
+    share: float = Field(ge=0, le=1)
+    bot: bool = False
+
+
 class Game(Model):
     id: UUID
     name: Name
@@ -426,6 +438,19 @@ class Game(Model):
     scenario: str = "messenger"
     difficulty: Difficulty = "beginner"
     tick: int = 0
+    mode: GameMode = "solo"
+    start_market: str | None = None
+    world_tick: int = 0
+    joined_world_tick: int = 0
+    is_bot: bool = False
+    capacity_samples: list[float] = Field(default_factory=list, max_length=24)
+    acquisition_credit: dict[str, float] = Field(default_factory=dict)
+    market_unavailable: dict[str, float] = Field(default_factory=dict)
+    market_leaders: dict[str, list[MarketLeader]] = Field(default_factory=dict)
+    market_totals: dict[str, float] = Field(default_factory=dict)
+    operation_spend: float = 0
+    operation_refunds: float = 0
+    synthetic_rps: float = 0
     speed: Speed = 0
     start_minute: int = 0
     clock_fraction: float = Field(default=0, ge=0, lt=1)

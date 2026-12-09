@@ -1,7 +1,7 @@
 <script module lang="ts">
   import { defineMeta } from '@storybook/addon-svelte-csf';
   import { CircleHelp } from '@lucide/svelte';
-  import { Button, Checkbox, FilePicker, Form, FormField, LocalizedNumberInput, NumberInput, SearchSelect, Select, Slider, Switch, Textarea, TextInput, Tooltip } from '@service-unavailable/ui';
+  import { Button, Checkbox, ChoiceCards, FilePicker, Form, FormField, LocalizedNumberInput, NumberInput, SearchSelect, Select, Slider, Switch, Textarea, TextInput, Tooltip } from '@service-unavailable/ui';
   import { locale, stepLabels, t } from './copy.svelte';
   import { parseNumber } from '../../../frontend/src/lib/controls/numeric';
 
@@ -157,3 +157,14 @@
   .row { display: flex; flex-wrap: wrap; gap: var(--sui-space-2); }
   output { color: var(--sui-primary); }
 </style>
+
+<Story name="Choice cards">
+  <ChoiceCards label={t('Product scenario')} value="messenger" options={[
+    { value: 'messenger', label: t('Messenger'), description: t('Messaging, chat history and persistent connections.') },
+    { value: 'social', label: t('Social network'), status: t('Unavailable'), disabled: true }
+  ]}>
+    {#snippet help(option)}
+      {#if option.value === 'messenger'}<Tooltip label={t('Guide')} text={t('Components and mechanics')} />{/if}
+    {/snippet}
+  </ChoiceCards>
+</Story>

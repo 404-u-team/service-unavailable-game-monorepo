@@ -20,7 +20,9 @@ from src.api.game_schemas import (
     FeatureView,
     FinancePoint,
     Forecast,
+    FilterComparison,
     GameView,
+    MarketEvent,
     IncidentView,
     Modification,
     OnboardingAction,
@@ -32,16 +34,21 @@ from src.api.game_schemas import (
     TutorialProgressAction,
 )
 from src.repositories.games import GameRepository, SaveNotFound
+from src.repositories.world import WorldRepository
+from src.services.world import WorldService, initialize_market
+from src.simulation.realtime import market_event, tick_time, world_tick
 from src.services.markets import campaign_state, languages, markets
 from src.simulation.catalog import (
     ADVERTISING,
     BUSINESS,
     CAMPAIGNS,
     COMPONENTS,
+    DIFFICULTIES,
     FEATURES,
     LEGACY_DATABASE_LIMITS,
     MINUTES_PER_TICK,
     OPERATIONS,
+    REGIONS,
     SCENARIOS,
     SECONDS_PER_TICK,
     TICKS_PER_DAY,
@@ -133,6 +140,8 @@ class GameService:
                 id=row["id"],
                 name=row["name"],
                 scenario=row["scenario"],
+                mode=row["mode"],
+                start_market=row["start_market"],
                 tick=row["tick"],
                 day=(row["start_minute"] + row["tick"] * MINUTES_PER_TICK)
                 // MINUTES_PER_DAY
@@ -156,10 +165,29 @@ class GameService:
             request.id, request.name, seed, request.scenario, request.difficulty
         )
         game.settings = request.settings
-        await self.repository.create(owner, game)
+        if request.scenario == "streaming":
+            for node in game.production.nodes:
+                if node.kind == "api":
+                    node.name = "Broadcast API"
+        if request.mode == "online":
+            if request.scenario != "messenger":
+                raise RuleError("This product is not available in the shared world.")
+            game.difficulty = "beginner"
+            game.balance = DIFFICULTIES["beginner"]["balance"]
+            game.audience = DIFFICULTIES["beginner"]["audience"]
+            game.seed = SystemRandom().randrange(2**32)
+            await WorldService(WorldRepository(self.repository.pool)).create(owner, game, request.start_market or "eu")
+        else:
+            if request.start_market is not None:
+                initialize_market(game, request.start_market)
+            await self.repository.create(owner, game)
         return await self.read(owner, request.id, view)
 
     async def delete(self, owner: str, game_id: UUID) -> None:
+        world = WorldRepository(self.repository.pool)
+        async with world.transaction() as connection:
+            if await world.delete_online(connection, owner, game_id):
+                return
         if not await self.repository.delete(owner, game_id):
             raise SaveNotFound
 
@@ -174,12 +202,14 @@ class GameService:
         async with self.repository.lock(owner, game_id) as (connection, row):
             game = self.repository.restore(row)
             now = max(datetime.now(UTC), row["clock_at"])
-            anchor, ticks = advance_clock(game, row["clock_at"], now)
+            anchor, ticks, paused = access_clock(game, row, now)
+            if game.start_market and game.mode == "solo" and now - row["last_seen"] >= timedelta(seconds=20):
+                await self.repository.touch(connection, owner, game_id, now)
             saved_at = row["saved_at"]
-            if ticks:
+            if ticks or paused:
                 saved_at = now
                 await self.repository.save(connection, owner, game, anchor, saved_at)
-            if capture_clock and game.speed:
+            if capture_clock and game.speed and game.mode == "solo":
                 game.clock_fraction = min(
                     (now - anchor).total_seconds() * game.speed / SECONDS_PER_TICK,
                     0.999999,
@@ -202,6 +232,7 @@ class GameService:
             id=game.id,
             name=game.name,
             scenario=game.scenario,
+            start_market=game.start_market,
             tick=game.tick,
             day=(game.start_minute + game.tick * MINUTES_PER_TICK) // MINUTES_PER_DAY
             + 1,
@@ -213,11 +244,18 @@ class GameService:
     async def mutate(
         self, owner: str, game_id: UUID, request: Action, scope: str, change: Mutation
     ) -> GameView:
-        async with self.repository.lock(owner, game_id) as (connection, row):
+        async with self.repository.lock(owner, game_id, write=True) as (connection, row):
             game = self.repository.restore(row)
             now = max(datetime.now(UTC), row["clock_at"])
+            if game.mode == "online":
+                if scope == "clock":
+                    raise RuleError("The shared world runs in real time.", code="fixed_online_clock")
+                if game.world_tick < world_tick(now):
+                    raise RuleError("The world is catching up. Try again shortly.", code="world_catching_up")
+            anchor, ticks, paused = access_clock(game, row, now)
             speed = game.speed
-            anchor, ticks = advance_clock(game, row["clock_at"], now)
+            if game.start_market and game.mode == "solo":
+                await self.repository.touch(connection, owner, game_id, now)
             fingerprint = scope + request.model_dump_json(exclude={"request_id"})
             try:
                 fresh = await self.repository.record_action(
@@ -242,8 +280,8 @@ class GameService:
                         game.clock_fraction = 0
                     else:
                         anchor = now
-            saved_at = now if fresh or ticks else row["saved_at"]
-            if fresh or ticks:
+            saved_at = now if fresh or ticks or paused else row["saved_at"]
+            if fresh or ticks or paused:
                 await self.repository.save(connection, owner, game, anchor, saved_at)
             return view(game, saved_at)
 
@@ -276,6 +314,19 @@ def patch_diagram(game: Game, patch: PatchDiagram) -> None:
         raise RuleError(
             "Some submitted values are invalid.", code="invalid_values"
         ) from error
+
+
+def access_clock(game: Game, row, now: datetime) -> tuple[datetime, int, bool]:
+    if game.mode == "online":
+        return row["clock_at"], 0, False
+    if game.start_market and game.speed and now - row["last_seen"] > timedelta(seconds=60):
+        cutoff = max(row["clock_at"], row["last_seen"] + timedelta(seconds=60))
+        anchor, ticks = advance_clock(game, row["clock_at"], cutoff)
+        game.clock_fraction = min((cutoff - anchor).total_seconds() * game.speed / SECONDS_PER_TICK, .999999)
+        game.speed = 0
+        return now, ticks, True
+    anchor, ticks = advance_clock(game, row["clock_at"], now)
+    return anchor, ticks, False
 
 
 def advance_clock(game: Game, anchor: datetime, now: datetime) -> tuple[datetime, int]:
@@ -317,6 +368,12 @@ def edit_draft(game: Game, revision: int, topology: Topology) -> None:
     check_revision(game, revision)
     if game.draft is None:
         raise RuleError("Create a draft first.")
+    if game.mode == "solo" and any(node.kind == "filter" for node in topology.nodes):
+        raise RuleError("Ingress filters are available in the shared world.")
+    if not game.start_market and any(node.site_id for node in topology.nodes):
+        raise RuleError("Choose a home market before placing remote infrastructure.")
+    if any(node.site_id == game.start_market for node in topology.nodes if node.site_id):
+        raise RuleError("Use the home location for components at the starting market.")
     graph = inspect_graph(topology)
     validate_identity(
         game.migration.topology if game.migration else game.production, graph.nodes
@@ -499,6 +556,7 @@ def review(
     changes = {}
     details = []
     estimate = None
+    filter_comparison = None
     install = 0.0
     daily_after = topology_cost(effective_topology(game))
     migration_ticks, migration_cost = 0, 0.0
@@ -586,6 +644,19 @@ def review(
             projected_storage=projected_storage,
             projected_media=projected_media,
         )
+        if game.mode == "online" and any(
+            node.kind == "filter" for topology in (game.production, candidate) for node in topology.nodes
+        ):
+            probe = game.model_copy(update={"synthetic_rps": 300})
+            before = evaluate(probe, game.production).snapshot.metrics
+            after = evaluate(probe, candidate).snapshot.metrics
+            filter_comparison = FilterComparison(
+                synthetic_rps=300,
+                availability_before=before.availability,
+                availability_after=after.availability,
+                errors_before=before.errors,
+                errors_after=after.errors,
+            )
         if estimate.availability.low < 0.95:
             warnings.append("Some projected load exceeds the draft's service capacity.")
         if install > 0 and install > game.balance:
@@ -593,6 +664,7 @@ def review(
     except RuleError as error:
         errors.append(str(error))
     return DraftReview(
+        filter_comparison=filter_comparison,
         migration_ticks=migration_ticks,
         migration_cost=migration_cost,
         migration_media_sources=media_sources,
@@ -1193,6 +1265,8 @@ def feature_state(game: Game, key: str, graph: Graph | None = None) -> FeatureVi
 
 
 def change_feature(game: Game, key: str, action: str) -> None:
+    if game.scenario == "streaming" and key not in {"advertising", "premium"}:
+        raise RuleError("This feature is unavailable for this product.")
     if game.migration is not None and action in {"release", "enable"}:
         raise RuleError("Wait for the planned architecture migration to complete.")
     state = feature_state(game, key)
@@ -1357,6 +1431,7 @@ def finance(game: Game, active_users: float) -> Economy:
         deployment=sum(
             purchase.deployment for purchase in game.recent_purchases.values()
         ),
+        operations=sum(purchase.operations for purchase in game.recent_purchases.values()),
     )
     daily_profit = daily_sources.total - daily_costs.total
     # One-time charges are reported as incurred even when the rolling window is partial.
@@ -1369,11 +1444,13 @@ def finance(game: Game, active_users: float) -> Economy:
         development=game.development_spend,
         marketing=game.marketing_spend,
         deployment=game.deployment_spend,
+        operations=game.operation_spend,
+        operation_refunds=game.operation_refunds,
         profit=game.revenue
         - game.operating
         - game.development_spend
         - game.marketing_spend
-        - game.deployment_spend,
+        - game.deployment_spend - game.operation_spend + game.operation_refunds,
         daily_infrastructure=topology_cost(effective_topology(game)),
         daily_revenue=daily_sources.total,
         daily_operating=daily_costs.total,
@@ -1391,7 +1468,7 @@ def finance(game: Game, active_users: float) -> Economy:
         + game.operating
         + game.development_spend
         + game.marketing_spend
-        + game.deployment_spend,
+        + game.deployment_spend + game.operation_spend - game.operation_refunds,
         cash_received=cash_received,
         subscription_cash=game.subscription_cash,
         deferred_subscription_revenue=max(
@@ -1672,6 +1749,7 @@ def incident_view(event: Incident, snapshot: Snapshot) -> IncidentView:
         "capacity": "Service incident",
         "deploy": "Deployment event",
         "spike": "Traffic event",
+        "ddos": "Traffic event",
     }
     redact = hidden and event.title != "Instance failure drill"
     return IncidentView(
@@ -1687,7 +1765,7 @@ def incident_view(event: Incident, snapshot: Snapshot) -> IncidentView:
         else event.symptom,
         severity=event.severity,
         start=event.start,
-        end=event.end,
+        end=event.start if event.kind == "ddos" and not event.resolution else event.end,
         active=event.resolution is None,
         cause=(event.cause or event.kind)
         if not hidden and event.kind in diagnostic
@@ -1721,7 +1799,13 @@ def view(game: Game, saved_at: datetime) -> GameView:
             )
     history = game.history if snapshot.monitored else []
     graph = inspect_graph(game.production)
+    wave = None
+    if game.mode == "online":
+        market, start, end = market_event(game.world_tick)
+        if game.world_tick >= start - 144:
+            wave = MarketEvent(market=REGIONS[market]["name"], starts_at=tick_time(start), ends_at=tick_time(end))
     return GameView(
+        market_event=wave,
         id=game.id,
         name=game.name,
         scenario=game.scenario,
@@ -1731,6 +1815,11 @@ def view(game: Game, saved_at: datetime) -> GameView:
         balance=game.balance,
         saved_at=saved_at,
         speed=game.speed,
+        mode=game.mode,
+        start_market=game.start_market,
+        processed_through=tick_time(game.world_tick) if game.mode == "online" else None,
+        next_tick_at=tick_time(game.world_tick + 1) if game.mode == "online" else None,
+        server_now=datetime.now(UTC) if game.mode == "online" else None,
         start_minute=game.start_minute,
         difficulty=game.difficulty,
         satisfaction=game.satisfaction,
@@ -1761,7 +1850,7 @@ def view(game: Game, saved_at: datetime) -> GameView:
         shard_keys=shard_assignments(game.production),
         draft_shard_keys=shard_assignments(game.draft) if game.draft else {},
         engineering_lesson=game.engineering_lesson,
-        features=[feature_state(game, key, graph) for key in FEATURES],
+        features=[feature_state(game, key, graph) for key in FEATURES if game.scenario == "messenger" or key in {"advertising", "premium"}],
         campaigns=[
             CampaignView(
                 id=key,

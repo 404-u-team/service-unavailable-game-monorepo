@@ -14,9 +14,11 @@ from src.simulation.models import (
     DiagramViewport,
     Difficulty,
     FinanceSample,
+    GameMode,
     GameSettings,
     HistoryPoint,
     Metrics,
+    MarketLeader,
     Model,
     Name,
     NodeId,
@@ -35,7 +37,7 @@ from src.simulation.models import (
 )
 from src.simulation.onboarding import TutorialStep
 
-ScenarioId = Literal["messenger", "social", "multiplayer", "education"]
+ScenarioId = Literal["messenger", "social", "multiplayer", "education", "streaming"]
 FeatureId = Literal[
     "text",
     "groups",
@@ -54,6 +56,8 @@ class CreateGame(Model):
     id: UUID
     name: Name
     scenario: ScenarioId = "messenger"
+    mode: GameMode = "solo"
+    start_market: str | None = None
     difficulty: Difficulty = "beginner"
     seed: int | None = Field(default=None, ge=0, le=2**32 - 1)
     settings: GameSettings = Field(default_factory=GameSettings)
@@ -197,6 +201,12 @@ class CampaignAction(Action):
 
 
 class MarketView(Model):
+    required_language: str | None = None
+    registered: int | None = None
+    occupied: int | None = None
+    unavailable: int | None = None
+    launch_ready: bool = True
+    leaders: list[MarketLeader] = Field(default_factory=list)
     id: str
     name: str
     population: int
@@ -262,7 +272,24 @@ class Modification(Model):
     after: float | str
 
 
+class FilterComparison(Model):
+    synthetic_rps: int
+    availability_before: float
+    availability_after: float
+    errors_before: float
+    errors_after: float
+
+
+class FilterProfile(Model):
+    capacity: int
+    effectiveness: float
+    false_positive: float
+    install: int
+    daily: int
+
+
 class DraftReview(Model):
+    filter_comparison: FilterComparison | None = None
     migration_ticks: int = 0
     migration_cost: float = 0
     migration_media_sources: dict[str, float] = Field(default_factory=dict)
@@ -280,6 +307,8 @@ class DraftReview(Model):
 
 
 class SaveSummary(Model):
+    mode: GameMode = "solo"
+    start_market: str | None = None
     id: UUID
     name: str
     scenario: str
@@ -318,6 +347,8 @@ class AdvertisingEstimate(Model):
 
 
 class Economy(Model):
+    operations: float = 0
+    operation_refunds: float = 0
     balance: float
     revenue: float
     operating: float
@@ -407,7 +438,17 @@ class DeploymentView(Model):
     comparison: DeploymentComparison | None = None
 
 
+class MarketEvent(Model):
+    market: str
+    starts_at: datetime
+    ends_at: datetime
+
+
 class GameView(SaveSummary):
+    market_event: MarketEvent | None = None
+    processed_through: datetime | None = None
+    next_tick_at: datetime | None = None
+    server_now: datetime | None = None
     speed: Speed
     start_minute: int
     difficulty: Difficulty
@@ -500,6 +541,8 @@ class StorageTier(Model):
 
 
 class Catalog(Model):
+    filter_profiles: dict[str, FilterProfile] = Field(default_factory=dict)
+    start_markets: dict[str, str] = Field(default_factory=dict)
     service_roles: dict[str, list[str]]
     operation_domains: dict[str, str]
     diagram_layout: Literal[True] = True
@@ -519,3 +562,48 @@ class Catalog(Model):
     premium_price_max: float
     media_quota_min_gb: float
     media_quota_max_gb: float
+
+
+class OperationParameters(Model):
+    offer_id: UUID
+    intensity: Literal["low", "medium", "high"]
+    duration_minutes: Literal[20, 40, 60]
+
+
+class OperationPurchase(OperationParameters, Action):
+    window: int
+    expected_price: float = Field(ge=0)
+    expected_start: datetime
+
+
+class OperationQuote(Model):
+    window: int
+    price: float
+    synthetic_rps: int
+    starts_at: datetime
+    ends_at: datetime
+
+
+class OperationOffer(Model):
+    id: UUID
+    name: str
+    market: str
+    bot: bool
+
+
+class OutgoingOperation(Model):
+    id: UUID
+    name: str
+    starts_at: datetime
+    ends_at: datetime
+    price: float
+    status: Literal["scheduled", "active", "completed", "refunded"]
+
+
+class OperationsView(Model):
+    window: int
+    refresh_at: datetime
+    protected_until: datetime
+    available: bool
+    offers: list[OperationOffer]
+    outgoing: list[OutgoingOperation]

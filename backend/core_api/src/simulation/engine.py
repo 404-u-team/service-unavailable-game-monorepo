@@ -1,3 +1,4 @@
+from src.simulation.realtime import FILTER_PROFILES, filter_rates
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from math import exp, prod
@@ -10,7 +11,7 @@ from src.simulation.catalog import (
     topic_accepts,
 )
 from src.simulation.database import WARNING, DatabaseLoad
-from src.simulation.demand import active_incidents, workload
+from src.simulation.demand import active_incidents, regional_audience, workload
 from src.simulation.engineering import (
     DOMAINS,
     MIGRATION_PACES,
@@ -59,6 +60,7 @@ class Evaluation:
     daily_active_users: float = 0
     ad_impressions_per_second: float = 0
     ad_value_per_impression: float = 0
+    interregional_rps: float = 0
     regional_ad_rates: dict[str, float] = field(default_factory=dict)
 
 
@@ -169,6 +171,9 @@ def evaluate(
     identity_sent = defaultdict(float)
     shard_shares = {}
     routed_partitions: dict[tuple[str, str, str], dict[str, float]] = defaultdict(dict)
+    synthetic_incoming = defaultdict(float, {"traffic": game.synthetic_rps})
+    interregional_rps = 0.0
+    regional_load = dict(regional_audience(game, population)) if game.start_market else {}
     rejected = 0.0
     seconds = MINUTES_PER_TICK * 60
 
@@ -184,6 +189,7 @@ def evaluate(
         latency: float,
         weights: list[float] | None = None,
     ) -> None:
+        nonlocal interregional_rps
         if not targets:
             return
         weights = weights or [1.0] * len(targets)
@@ -192,7 +198,12 @@ def evaluate(
             return
         for target, weight in zip(targets, weights):
             share = rate * weight / total
-            add(incoming[target], key, share, latency)
+            crossing = source != "traffic" and graph.nodes[source].site_id != graph.nodes[target].site_id
+            link = (source, target)
+            if crossing:
+                share = min(share, max(0, 600 - edges[link]))
+                interregional_rps += share
+            add(incoming[target], key, share, latency + (75 if crossing else 0))
             edges[source, target] += share
             edge_operations[source, target][key[0]] += share
 
@@ -394,6 +405,7 @@ def evaluate(
         ]
         cohorts = incoming[node_id]
         rate = sum(batch.rate for batch in cohorts.values())
+        synthetic = synthetic_incoming[node_id]
 
         def load(
             field: str,
@@ -433,6 +445,8 @@ def evaluate(
         usage: dict[str, float] = {}
         base = 0.0
         details = {}
+        if synthetic and kind in {"source", "balancer", "filter", "limiter"}:
+            details["observed_synthetic_rps"] = synthetic
 
         if kind == "api":
             overhead = 1.06 if cfg["role"] != "Universal" else 1
@@ -445,7 +459,7 @@ def evaluate(
                 - 1,
             )
             usage = {
-                "CPU": load("cpu") * overhead / (cfg["cpu"] * 77),
+                "CPU": (load("cpu") + synthetic * 0.5) * overhead / (cfg["cpu"] * 77),
                 "RAM": (0.9 * instances + load("connections") * 0.0035) / cfg["memory"],
                 "Network": load("mb") * overhead / cfg["network"],
                 "Connections": load("connections") / cfg["connections"],
@@ -462,8 +476,8 @@ def evaluate(
             base = 12
         elif kind == "balancer":
             usage = {
-                "Connections": load("connections") / cfg["connections"],
-                "Network": load("mb") / cfg["network"],
+                "Connections": (load("connections") + synthetic) / cfg["connections"],
+                "Network": (load("mb") + synthetic * 0.02) / cfg["network"],
             }
             base = 3
         elif kind == "shard_router":
@@ -534,6 +548,17 @@ def evaluate(
         share = min(1.0, 1 / max(pressure, 1)) if capacity else 0
         latency = base * (1 + 2.2 * min(pressure, 1.8) ** 3)
         limited_rate = 0.0
+        if kind == "filter" and game.mode == "online":
+            allowed, remainder = filter_rates(rate, synthetic, cfg["profile"])
+            usage["Inspection capacity"] = (rate + synthetic) / FILTER_PROFILES[cfg["profile"]][0]
+            share = allowed / rate if rate else 1
+            latency = 2
+            details["filtered_rps"] = synthetic - remainder
+            synthetic = remainder
+        if synthetic and kind in {"source", "balancer", "filter", "limiter"}:
+            eligible = [target for target in targets if factors[target] and settings[target].get("instances", 1) > failures[target]]
+            for target in eligible:
+                synthetic_incoming[target] += synthetic * (1 if kind == "filter" else share) / len(eligible)
         if kind == "limiter":
             scoped = sum(
                 batch.rate
@@ -726,6 +751,15 @@ def evaluate(
                     else None
                 )
                 forward(node_id, routed, key, accepted, total_latency, weights)
+            elif kind == "source" and regional_load:
+                healthy = [t for t in targets if settings[t].get("instances", 1) > failures[t]]
+                for region, population in regional_load.items():
+                    site = None if region == game.start_market else region
+                    local = [t for t in healthy if graph.nodes[t].site_id == site]
+                    domestic = [t for t in healthy if graph.nodes[t].site_id is None]
+                    route = local or domestic or healthy
+                    forward(node_id, route, key, accepted * population / max(1, sum(regional_load.values())),
+                            total_latency + (55 if route and graph.nodes[route[0]].site_id != site else 0))
             else:
                 eligible = [
                     t
@@ -1038,6 +1072,7 @@ def evaluate(
         daily_active_users=activity.active_users,
         ad_impressions_per_second=ad_success * rollout,
         ad_value_per_impression=activity.ad_value_per_impression,
+        interregional_rps=interregional_rps,
         regional_ad_rates={
             key: rate * ad_share for key, rate in activity.regional_ad_rates.items()
         },

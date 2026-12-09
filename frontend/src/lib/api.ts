@@ -19,7 +19,7 @@ export async function api<T>(path: string, method = 'GET', data?: object): Promi
   return await response.json() as T;
 }
 
-async function throwApiError(response: Response): Promise<never> {
+export async function throwApiError(response: Response): Promise<never> {
   const result = await response.json().catch(() => null);
   const message = Array.isArray(result?.detail)
     ? 'Some submitted values are invalid.'

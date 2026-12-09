@@ -1,3 +1,4 @@
+from src.simulation.realtime import FILTER_PROFILES, MARKETS, REQUIRED_LANGUAGES
 from src.simulation.models import Kind, Setting
 
 MINUTES_PER_TICK = 10
@@ -165,6 +166,13 @@ COMPONENTS: dict[Kind, dict] = {
             ),
         },
         "description": "Serves repeated reads through linked primaries, replicas or shard routers.",
+    },
+    "filter": {
+        "name": "Ingress filter",
+        "category": "Traffic",
+        "description": "Filters synthetic DDoS traffic at the entrance.",
+        "monthly": 270,
+        "fields": {"profile": choice("Filter profile", "Basic", *FILTER_PROFILES)},
     },
     "limiter": {
         "name": "Rate limiter",
@@ -337,6 +345,14 @@ SCENARIOS = {
         "organic": 0.007,
         "operations": ["session", "connection", "auth"],
     },
+    "streaming": {
+        "name": "Live streaming",
+        "available": True,
+        "description": "Scheduled broadcasts, regional delivery and audience peaks.",
+        "activity": 1.3,
+        "organic": 0.008,
+        "operations": ["stream", "broadcast", "auth"],
+    },
     "education": {
         "name": "Educational platform",
         "available": False,
@@ -401,7 +417,8 @@ OPERATIONS = {
     "feed": operation("Feed reads", 0.008, 1.1, read=3, mb=0.08),
     "session": operation("Session updates", 0.02, 0.7, connections=16),
     "lesson": operation("Lesson progress", 0.002, 1.2, read=1, write=1),
-    "stream": operation("Video streams", 0.0009, 0.4, mb=3.5, connections=14),
+    "stream": operation("Video streams", 0.0012, 0.55, mb=4.5, read=0.25, connections=14),
+    "broadcast": operation("Broadcast ingest", 0.0002, 1.5, mb=6.0, write=1.2, storage=0.00004),
 }
 
 
@@ -516,7 +533,8 @@ CAMPAIGNS = {
 }
 
 CONNECTIONS: dict[Kind, dict[Kind, str]] = {
-    "source": {"api": "request", "balancer": "request", "limiter": "request"},
+    "source": {"filter": "request", "monitor": "telemetry", "api": "request", "balancer": "request", "limiter": "request"},
+    "filter": {"balancer": "request", "api": "request", "monitor": "telemetry"},
     "limiter": {"balancer": "request", "api": "request", "monitor": "telemetry"},
     "balancer": {"api": "request", "monitor": "telemetry"},
     "api": {
@@ -750,6 +768,24 @@ LANGUAGES = {
     "Hindi": (130, 21),
     "Arabic": (145, 23),
 }
+
+for market_id, (name, template, zone, population, weights, hours) in MARKETS.items():
+    REGIONS[market_id] = {
+        **REGIONS[template],
+        "name": name,
+        "timezone": zone,
+        "population": population * 1_000_000,
+        "potential": max(45_000, population * 1_000),
+        "language": max(weights, key=weights.get),
+        "cost": 420 if market_id == "ca" else 180 + hours * 10,
+        "duration": hours * 6,
+        "required_language": REQUIRED_LANGUAGES.get(market_id),
+    }
+    REGION_LANGUAGE_WEIGHTS[market_id] = weights
+    for language in weights:
+        if language != "English":
+            LANGUAGES.setdefault(language, (145, 24))
+
 
 ADVERTISING = {
     "low": {"slots": 2, "fill": 0.79, "cpm": 1.40, "friction": 0.012, "churn": 0.001},

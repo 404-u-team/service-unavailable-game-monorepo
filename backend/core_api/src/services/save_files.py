@@ -33,6 +33,9 @@ from src.simulation.models import (
     Incident,
     Metrics,
     Model,
+    Node,
+    ComponentMetrics,
+    OneTimeCosts,
     Onboarding,
     ProductSettings,
     RegionalCampaign,
@@ -67,6 +70,8 @@ class SaveFileV1(Model):
 
 
 def export_file(game: Game) -> tuple[str, SaveFileV1]:
+    if game.mode == "online":
+        raise RuleError("Shared-world companies cannot be downloaded as portable saves.")
     exported_at = datetime.now(UTC)
     ascii_name = normalize("NFKD", game.name).encode("ascii", "ignore").decode()
     slug = re.sub(r"[^a-z0-9]+", "-", ascii_name.lower()).strip("-") or game.scenario
@@ -115,7 +120,16 @@ def require_complete(value: object) -> None:
                 "engineering_lesson",
                 "free_media_storage_gb",
                 "media_by_node",
+                "mode", "start_market", "world_tick", "joined_world_tick", "is_bot",
+                "capacity_samples", "acquisition_credit", "market_leaders", "market_unavailable",
+                "market_totals", "operation_spend", "operation_refunds", "synthetic_rps",
             }
+        elif isinstance(value, Node):
+            allowed_omissions = {"site_id"}
+        elif isinstance(value, OneTimeCosts):
+            allowed_omissions = {"operations"}
+        elif isinstance(value, ComponentMetrics):
+            allowed_omissions = {"observed_synthetic_rps", "filtered_rps"}
         elif isinstance(value, Topology):
             allowed_omissions = {"shard_owners"}
         elif isinstance(value, ArchitectureMigration):
@@ -170,6 +184,19 @@ def require_complete(value: object) -> None:
 
 
 def validate_game(game: Game) -> None:
+    from src.simulation.realtime import MARKETS
+
+    if (
+        game.mode != "solo" or game.is_bot or game.world_tick or game.joined_world_tick
+        or game.synthetic_rps or game.market_totals or game.market_unavailable
+        or game.market_leaders or game.capacity_samples or game.acquisition_credit
+        or game.operation_spend or game.operation_refunds
+    ):
+        raise RuleError("Only single-player saves can be imported.")
+    if game.start_market and game.start_market not in MARKETS:
+        raise RuleError("The starting market is unavailable.")
+    if any(node.kind == "filter" for topology in (game.production, game.draft) if topology for node in topology.nodes):
+        raise RuleError("An imported save cannot include shared-world infrastructure.")
     # Bound the simulation date well inside datetime's range and keep SQL summary casts safe.
     if not (
         0 <= game.seed < 2**32

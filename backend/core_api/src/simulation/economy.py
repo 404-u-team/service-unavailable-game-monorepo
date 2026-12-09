@@ -146,7 +146,7 @@ def book_tick(
     )
     expenses = OperatingCosts(
         infrastructure=topology_cost(effective_topology(game)) / TICKS_PER_DAY,
-        traffic=result.snapshot.metrics.throughput
+        traffic=(result.snapshot.metrics.throughput + result.interregional_rps * .5)
         * BUSINESS["traffic_cost_per_rps_day"]
         / TICKS_PER_DAY,
         payments=subscription_cash * BUSINESS["payments_fee"],

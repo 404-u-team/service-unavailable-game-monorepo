@@ -118,6 +118,13 @@ from src.simulation.models import (
 from src.simulation.progression import drill
 from src.simulation.topology import RuleError
 
+from src.api.game_schemas import OperationParameters, OperationPurchase, OperationQuote, OperationsView, OutgoingOperation
+from src.repositories.users import UserRepository
+from src.repositories.world import WorldRepository
+from src.services.world import WorldService
+from src.simulation.realtime import FILTER_PROFILES, MARKETS
+from src.services.auth import AuthService, SESSION_COOKIE
+
 router = APIRouter(prefix="/games", tags=["games"])
 COOKIE = "su_workbench"
 
@@ -137,18 +144,19 @@ def token_subject(token: str | None, kind: str) -> str | None:
         return None
 
 
-def existing_owner(request: Request | WebSocket) -> str | None:
-    account = token_subject(request.cookies.get("access_token"), "access")
-    if account:
-        return f"account:{account}"
+async def existing_owner(request: Request | WebSocket, pool: asyncpg.Pool) -> str | None:
+    auth = AuthService(UserRepository(pool))
+    account = await auth.session(request.cookies.get(SESSION_COOKIE))
+    if account and account["email_verified_at"]:
+        return f"account:{account['id']}"
     guest = token_subject(request.cookies.get(COOKIE), "game_guest")
     if guest:
         return f"guest:{guest}"
     return None
 
 
-def owner(request: Request, response: Response) -> str:
-    identity = existing_owner(request)
+async def owner(request: Request, response: Response, pool: asyncpg.Pool = Depends(get_connection_pool)) -> str:
+    identity = await existing_owner(request, pool)
     if identity:
         return identity
     guest = str(uuid4())
@@ -199,6 +207,11 @@ def game_errors(error: Exception) -> HTTPException:
 @router.get("/catalog", response_model=Catalog)
 def catalog():
     return {
+        "filter_profiles": {
+            name: dict(zip(("capacity", "effectiveness", "false_positive", "install", "daily"), attributes))
+            for name, attributes in FILTER_PROFILES.items()
+        },
+        "start_markets": {key: value[0] for key, value in MARKETS.items()},
         "components": {
             kind: {
                 **definition,
@@ -285,7 +298,7 @@ async def export_save(game_id: UUID, owner_id: Owner, service: Service):
         filename, save = await service.read(
             owner_id, game_id, lambda game, _: export_file(game), capture_clock=True
         )
-    except SaveNotFound as error:
+    except (SaveNotFound, RuleError) as error:
         raise game_errors(error) from error
     return Response(
         save.model_dump_json(),
@@ -319,7 +332,7 @@ async def delete_game(game_id: UUID, owner_id: Owner, service: Service) -> Respo
 async def game_live(socket: WebSocket, game_id: UUID, service: Service):
     origin = urlsplit(socket.headers.get("origin", ""))
     host = socket.headers.get("host", "").lower()
-    owner_id = existing_owner(socket)
+    owner_id = await existing_owner(socket, service.repository.pool)
     if (
         not owner_id
         or origin.scheme not in {"http", "https"}
@@ -334,6 +347,9 @@ async def game_live(socket: WebSocket, game_id: UUID, service: Service):
     idle = 0
     try:
         while True:
+            if owner_id.startswith("account:") and await existing_owner(socket, service.repository.pool) != owner_id:
+                await socket.close(code=1008)
+                return
             state = await service.read(
                 owner_id,
                 game_id,
@@ -825,3 +841,37 @@ async def onboarding(
         "onboarding",
         lambda game: change_onboarding(game, body),
     )
+
+
+@router.post("/{game_id}/claim", response_model=GameView)
+async def claim_guest_save(game_id: UUID, request: Request, owner_id: Owner, service: Service):
+    guest = token_subject(request.cookies.get(COOKIE), "game_guest")
+    if not guest or not owner_id.startswith("account:"):
+        raise HTTPException(401, "Sign in and confirm your email to continue.")
+    if not await service.repository.claim_guest(f"guest:{guest}", owner_id, game_id):
+        raise game_errors(SaveNotFound())
+    return await service.read(owner_id, game_id, view)
+
+
+@router.get("/{game_id}/operations", response_model=OperationsView)
+async def operations(game_id: UUID, owner_id: Owner, service: Service):
+    try:
+        return await WorldService(WorldRepository(service.repository.pool)).operations(owner_id, game_id)
+    except (SaveNotFound, RuleError) as error:
+        raise game_errors(error) from error
+
+
+@router.post("/{game_id}/operations/quote", response_model=OperationQuote)
+async def operation_quote(game_id: UUID, body: OperationParameters, owner_id: Owner, service: Service):
+    try:
+        return await WorldService(WorldRepository(service.repository.pool)).quote(owner_id, game_id, body)
+    except (SaveNotFound, RuleError) as error:
+        raise game_errors(error) from error
+
+
+@router.post("/{game_id}/operations", response_model=OutgoingOperation)
+async def purchase_operation(game_id: UUID, body: OperationPurchase, owner_id: Owner, service: Service):
+    try:
+        return await WorldService(WorldRepository(service.repository.pool)).purchase(owner_id, game_id, body)
+    except (SaveNotFound, RuleError) as error:
+        raise game_errors(error) from error

@@ -162,7 +162,7 @@
   async function plan(id: string) {
     dialog = 'campaign';
     detail = id;
-    targetMarkets = ['europe'];
+    targetMarkets = [game.start_market ?? 'europe'];
     budget = catalog.campaigns[id].cost;
     campaignHours = catalog.campaigns[id].duration * catalog.minutes_per_tick / 60;
     await requestForecast(id);
@@ -671,7 +671,7 @@
     </Tabs>
   {:else if section === 'more'}
     <div class="stack">
-      {#each more as item}
+      {#each game.mode === 'online' ? ['operations' as const, ...more] : more as item}
         {@const Icon = sections[item].icon}
         <ActionRow title={t(sections[item].name)} description={t(sections[item].description)}
           href={item === 'saves' ? '/?view=saves' : link(item)} attributes={{ 'data-tutorial': nav(item) }}>

@@ -1,135 +1,159 @@
+import asyncio
+import hashlib
+import hmac
+import secrets
+import smtplib
+import ssl
 from datetime import UTC, datetime, timedelta
-from uuid import UUID, uuid4
+from email.message import EmailMessage
+from urllib.parse import urlencode
+from uuid import UUID
 
-import jwt
+import asyncpg
 from pwdlib import PasswordHash
 
+from src.api.schemas import ProviderView, UserResponse
 from src.config import settings
-from src.logging.wrappers import log_exception
-from src.repositories.users import User, UserRepository
+from src.repositories.users import AccountAlreadyExists, UserRepository
+
+SESSION_COOKIE = "su_account"
+OIDC_COOKIE = "su_oidc"
+PASSWORDS = PasswordHash.recommended()
+DUMMY_HASH = PASSWORDS.hash(secrets.token_urlsafe())
+
+
+class AuthError(ValueError):
+    def __init__(self, detail: str, status: int = 400):
+        super().__init__(detail)
+        self.status = status
+
+
+def token_hash(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def recent(account) -> bool:
+    return datetime.now(UTC) - account["signed_in_at"] < timedelta(minutes=15)
+
+
+def challenge_digest(user: UUID, purpose: str, value: str) -> str:
+    key = hmac.digest(settings.jwt_secret.encode(), b"service-unavailable/auth/challenge/v1", "sha256")
+    return hmac.digest(key, f"{user}:{purpose}:{value}".encode(), "sha256").hex()
+
+
+def send_mail(address: str, subject: str, body: str) -> None:
+    if not (settings.smtp_host and settings.smtp_from):
+        raise AuthError("Email delivery is unavailable.", 503)
+    message = EmailMessage()
+    message["From"] = settings.smtp_from
+    message["To"] = address
+    message["Subject"] = subject
+    message.set_content(body)
+    try:
+        with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=8) as server:
+            if settings.smtp_starttls:
+                server.starttls(context=ssl.create_default_context())
+            if settings.smtp_username:
+                server.login(settings.smtp_username, settings.smtp_password.get_secret_value())
+            server.send_message(message)
+    except (OSError, smtplib.SMTPException) as error:
+        raise AuthError("Email delivery is unavailable.", 503) from error
 
 
 class AuthService:
-    """
-    Auth сервис
-    Отвечает за регистрацию, авторизацию, создание jwt токенов, обновление токенов
-    """
-
-    password_hash = PasswordHash.recommended()
-
-    def __init__(self, repository: UserRepository) -> None:
+    def __init__(self, repository: UserRepository):
         self.repository = repository
 
-    async def register(
-        self, login: str, email: str, password: str
-    ) -> tuple[User, dict]:
-        """
-        Регистрация пользователя
+    async def session(self, token: str | None):
+        return await self.repository.session(token_hash(token)) if token and len(token) <= 128 else None
 
-        Args:
-            login (str): Логин пользователя.
-            email (str): Электронная почта пользователя.
-            password (str): Пароль пользователя.
-
-        Returns:
-            tuple[User, dict]: Созданный пользователь и пара JWT-токенов.
-
-        Raises:
-            ValueError: Пользователь с таким логином или почтой уже существует.
-        """
-        created_user = await self.repository.create(
-            login, email, self.password_hash.hash(password)
+    async def profile(self, account) -> UserResponse:
+        identities = await self.repository.identities(account["id"])
+        return UserResponse(
+            id=account["id"],
+            username=account["login"],
+            email=account["email"],
+            email_verified=account["email_verified_at"] is not None,
+            password_enabled=account["password_hash"] is not None,
+            providers=[
+                ProviderView(key=row["provider"], name=settings.oidc_providers[row["provider"]].name)
+                for row in identities if row["provider"] in settings.oidc_providers
+            ],
         )
-        tokens = self.create_tokens(user_id=created_user.id)
-        return created_user, tokens
 
-    async def authenticate(self, login: str, password: str) -> tuple[User, dict]:
-        """
-        Авторизация пользователя
+    async def create_session(self, connection, user: UUID) -> str:
+        token = secrets.token_urlsafe(32)
+        await self.repository.put_session(connection, token_hash(token), user, settings.refresh_token_expire_days)
+        return token
 
-        Args:
-            login (str): Логин пользователя.
-            password (str): Пароль пользователя.
-
-        Returns:
-            tuple[User, dict]: Пользователь и пара JWT-токенов.
-
-        Raises:
-            ValueError: Логин не найден или пароль неверный.
-        """
-        user = await self.repository.find_by_login(login)
-        if user is None or not self.password_hash.verify(password, user.password_hash):
-            raise ValueError("Неккоректный логин или пароль")
-
-        tokens = self.create_tokens(user_id=user.id)
-        return user, tokens
-
-    def create_tokens(self, user_id: UUID) -> dict[str, str]:
-        """
-        Создает пару JWT токенов (access, refresh)
-
-        Args:
-            user_id (UUID): Идентификатор пользователя, которому принадлежат токены.
-
-        Returns:
-            dict[str, str]: Словарь с access и refresh токенами.
-        """
-        return {
-            "access_token": self._create_token(
-                user_id,
-                "access",
-                timedelta(minutes=settings.access_token_expire_minutes),
-            ),
-            "refresh_token": self._create_token(
-                user_id, "refresh", timedelta(days=settings.refresh_token_expire_days)
-            ),
-        }
-
-    def refresh_tokens(self, token: str) -> dict[str, str]:
-        """
-        Обновление токенов
-
-        Args:
-            token (str): Refresh JWT-токен.
-
-        Returns:
-            dict[str, str]: Новая пара access и refresh токенов.
-
-        Raises:
-            ValueError: Неккоректный refresh_token
-        """
+    async def register(self, username: str, email: str, password: str):
+        if not (settings.smtp_host and settings.smtp_from):
+            raise AuthError("Email delivery is unavailable.", 503)
+        digest = await asyncio.to_thread(PASSWORDS.hash, password)
         try:
-            payload = jwt.decode(
-                token, settings.jwt_secret, algorithms=[settings.jwt_algorithm]
-            )
-        except jwt.InvalidTokenError as error:
-            raise ValueError("Неккоректный refresh_token") from error
-        if payload.get("type") != "refresh" or not payload.get("sub"):
-            raise ValueError("Неккоректный refresh_token")
-        return self.create_tokens(UUID(payload["sub"]))
+            async with self.repository.transaction() as connection:
+                account = await self.repository.create(connection, username.lower(), email.lower(), digest)
+                token = await self.create_session(connection, account["id"])
+        except (AccountAlreadyExists, asyncpg.UniqueViolationError) as error:
+            raise AuthError("That email or username is already registered.", 409) from error
+        return account, token
 
-    @staticmethod
-    def _create_token(user_id: UUID, token_type: str, lifetime: timedelta) -> str:
-        """
-        Создание JWT токена
+    async def login(self, email: str, password: str):
+        account = await self.repository.by_email(email)
+        digest = account["password_hash"] if account else None
+        if not await asyncio.to_thread(PASSWORDS.verify, password, digest or DUMMY_HASH) or not digest:
+            raise AuthError("Incorrect email or password.", 401)
+        async with self.repository.transaction() as connection:
+            current = await self.repository.lock_account(connection, account["id"])
+            if not current or current["password_hash"] != digest:
+                raise AuthError("Incorrect email or password.", 401)
+            return current, await self.create_session(connection, account["id"])
 
-        Args:
-            user_id (UUID): Идентификатор пользователя.
-            token_type (str): Тип токена, например access или refresh.
-            lifetime (timedelta): Срок действия токена.
+    async def send_code(self, account, purpose: str) -> None:
+        value = f"{secrets.randbelow(1_000_000):06}" if purpose == "verify" else secrets.token_hex(32)
+        if not await self.repository.issue_challenge(
+            account["id"], purpose, challenge_digest(account["id"], purpose, value),
+            10 if purpose == "verify" else 30,
+        ):
+            if purpose == "verify":
+                raise AuthError("Wait a minute before requesting another code.", 429)
+            return
+        if purpose == "verify":
+            subject = "Service Unavailable — email confirmation"
+            body = f"Your confirmation code is {value}. It expires in 10 minutes."
+        else:
+            subject = "Service Unavailable — password reset"
+            query = urlencode({"reset": value, "email": account["email"]})
+            body = f"Reset your password: {settings.public_origin.rstrip('/')}/?view=account#{query}"
+        await asyncio.to_thread(send_mail, account["email"], subject, body)
 
-        Returns:
-            str: Подписанный JWT-токен.
-        """
-        now = datetime.now(UTC)
-        return jwt.encode(
-            {
-                "sub": str(user_id),
-                "type": token_type,
-                "iat": now,
-                "exp": now + lifetime,
-                "jti": str(uuid4()),
-            },
-            settings.jwt_secret,
-            algorithm=settings.jwt_algorithm,
-        )
+    async def confirm(self, account, purpose: str, value: str, password: str | None = None):
+        digest = challenge_digest(account["id"], purpose, value)
+        replacement = await asyncio.to_thread(PASSWORDS.hash, password) if password is not None else None
+        async with self.repository.transaction() as connection:
+            await self.repository.lock_account(connection, account["id"])
+            challenge = await self.repository.challenge(connection, account["id"], purpose)
+            matched = bool(challenge and hmac.compare_digest(challenge["digest"], digest))
+            if challenge:
+                await self.repository.consume_challenge(connection, account["id"], purpose, matched)
+            if matched and replacement is not None:
+                await self.repository.change_password(connection, account["id"], replacement)
+            elif matched:
+                await self.repository.verify(connection, account["id"])
+        if not matched:
+            raise AuthError("The code is incorrect or expired.")
+        return await self.repository.by_id(account["id"])
+
+    async def set_password(self, account, password: str, current_password: str | None):
+        if not recent(account) or not account["email_verified_at"]:
+            raise AuthError("Sign in again before changing sign-in methods.", 403)
+        existing = account["password_hash"]
+        if existing and not await asyncio.to_thread(PASSWORDS.verify, current_password or "", existing):
+            raise AuthError("Incorrect email or password.", 401)
+        digest = await asyncio.to_thread(PASSWORDS.hash, password)
+        async with self.repository.transaction() as connection:
+            current = await self.repository.lock_account(connection, account["id"])
+            if current["password_hash"] != existing:
+                raise AuthError("Sign in again before changing sign-in methods.", 403)
+            await self.repository.change_password(connection, account["id"], digest)
+            return await self.create_session(connection, account["id"])

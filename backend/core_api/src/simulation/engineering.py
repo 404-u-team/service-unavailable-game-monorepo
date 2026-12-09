@@ -91,6 +91,8 @@ DOMAINS = {
     "ad": "Messages",
     "auth": "Accounts",
     "identity": "Accounts",
+    "stream": "Media",
+    "broadcast": "Media",
     "upload": "Media",
     "voice": "Media",
     "files": "Media",

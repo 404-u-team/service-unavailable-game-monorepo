@@ -36,7 +36,16 @@ services:
       DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@db:5432/core_api
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET to a long random value}
       GAME_COOKIE_SECURE: "true"
-    networks: [app, database]
+      PUBLIC_ORIGIN: ${APP_ORIGIN:?Set APP_ORIGIN to the public HTTPS origin}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_FROM: ${SMTP_FROM:-}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_STARTTLS: ${SMTP_STARTTLS:-true}
+      OIDC_PROVIDERS: '${OIDC_PROVIDERS:-}'
+      PURGE_LEGACY_GAMES: ${PURGE_LEGACY_GAMES:-false}
+    networks: [app, database, egress]
     depends_on:
       db:
         condition: service_healthy
@@ -71,6 +80,7 @@ networks:
     internal: true
   database:
     internal: true
+  egress: {}
 
 volumes:
   postgres_data:

@@ -16,6 +16,7 @@ from src.simulation.demand import (
     language_ready,
     regional_audience,
 )
+from src.simulation.realtime import MARKETS
 from src.simulation.models import CampaignAllocation, Game, RegionalCampaign
 from src.simulation.progression import add_event, spend
 from src.simulation.topology import RuleError
@@ -30,6 +31,13 @@ def markets(game: Game) -> list[MarketView]:
             population=profile["population"],
             potential=profile["potential"],
             language=profile["language"],
+            required_language=profile.get("required_language"),
+            registered=round(game.market_audience.get(key, 0)) if game.start_market else None,
+            occupied=round(game.market_totals.get(key, 0)) if game.mode == "online" else None,
+            unavailable=round(game.market_unavailable.get(key, 0)) if game.mode == "online" else None,
+            launch_ready=game.satisfaction >= .65 and (
+                not profile.get("required_language") or language_ready(game, profile["required_language"])
+            ),
             language_weights=REGION_LANGUAGE_WEIGHTS[key],
             language_benefits={
                 name: weight * REGION_LOCALIZATION_BONUS
@@ -39,6 +47,7 @@ def markets(game: Game) -> list[MarketView]:
             cost=profile["cost"],
             duration=profile["duration"],
             remaining=max(0, game.market_projects.get(key, 0) - game.tick),
+            leaders=game.market_leaders.get(key, []),
             stage=(
                 "active"
                 if key in active
@@ -50,6 +59,7 @@ def markets(game: Game) -> list[MarketView]:
             ),
         )
         for key, profile in REGIONS.items()
+        if (key in MARKETS) == bool(game.start_market)
     ]
 
 
@@ -67,7 +77,7 @@ def languages(game: Game) -> list[LanguageView]:
 
 
 def market_action(game: Game, key: str, action: str) -> None:
-    if key not in REGIONS or key in active_markets(game):
+    if key not in REGIONS or (key in MARKETS) != bool(game.start_market) or key in active_markets(game):
         raise RuleError("This market is unavailable for expansion.")
     profile = REGIONS[key]
     if action == "develop" and key not in game.market_projects:
@@ -78,6 +88,9 @@ def market_action(game: Game, key: str, action: str) -> None:
     ):
         if game.satisfaction < 0.65:
             raise RuleError("Restore service satisfaction to 65% before launching.")
+        required = profile.get("required_language")
+        if required and not language_ready(game, required):
+            raise RuleError("Complete the required localization first.")
         game.launched_markets.add(key)
     else:
         raise RuleError("This market is not ready for that action.")

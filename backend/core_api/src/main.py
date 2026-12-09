@@ -1,3 +1,5 @@
+from asyncio import CancelledError, create_task
+from contextlib import suppress
 from contextlib import asynccontextmanager
 from logging import INFO, basicConfig
 from pathlib import Path
@@ -12,6 +14,8 @@ from src.api.routers.auth import router as auth_router
 from src.api.routers.games import router as games_router
 from src.api.routers.health import router as health_router
 from src.config import settings
+from src.repositories.world import WorldRepository
+from src.services.world import WorldService
 
 # Настраиваем журналирование
 basicConfig(
@@ -46,7 +50,15 @@ async def lifespan(_: FastAPI):
         async with dependencies.pool.acquire() as connection, connection.transaction():
             await connection.execute("SELECT pg_advisory_xact_lock(529108446)")
             await connection.execute(migration.read_text())
-        yield
+            if settings.purge_legacy_games:
+                await connection.execute("DELETE FROM games WHERE generation = 0")
+        worker = create_task(WorldService(WorldRepository(dependencies.pool)).run())
+        try:
+            yield
+        finally:
+            worker.cancel()
+            with suppress(CancelledError):
+                await worker
     finally:
         await dependencies.pool.close()
         dependencies.pool = None

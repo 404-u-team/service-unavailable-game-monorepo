@@ -32,6 +32,11 @@ function component(kind: Kind, title: string, use: string, impact: string, examp
 }
 
 export const componentArticles: Record<Kind, Article> = {
+  filter: component("filter", "Ingress filter",
+    "Put an ingress filter between the traffic source and an API or balancer.",
+    "Profiles have different inspection capacities and operating costs.",
+    "Link the ingress to monitoring to detect unusual inbound traffic.",
+    ["routing", "availability"]),
   source: component("source", "Traffic source",
     "Available from the start. Use its request breakdown to check how a release or campaign changes demand.",
     "Audience, local time, enabled features and campaigns change the operation mix. The source is fixed and has no hardware settings or operating cost.",

@@ -118,7 +118,7 @@
       <div><dt>{t('Cash received to date')}</dt><dd>{currency(economy.cash_received)}</dd></div>
       <div><dt>{t('Subscription cash receipts')}</dt><dd>{currency(economy.subscription_cash)}</dd></div>
       <div><dt>{t('Operating costs paid')}</dt><dd>−{currency(economy.operating)}</dd></div>
-      {#each [['Development', economy.development], ['Marketing', economy.marketing], ['Deployments', economy.deployment]] as [label, amount] (label)}
+      {#each [['Development', economy.development], ['Marketing', economy.marketing], ['Deployments', economy.deployment], ['Operations', economy.operations], ['Operation refunds', -economy.operation_refunds]] as [label, amount] (label)}
         <div><dt>{t(String(label))}</dt><dd>−{currency(Number(amount))}</dd></div>
       {/each}
       <div><dt>{t('Prepaid subscription revenue remaining')}</dt><dd>{currency(economy.deferred_subscription_revenue)}</dd></div>
@@ -127,7 +127,7 @@
       <Disclosure label={t('Recent purchases')}>
         <dl>
           {#each economy.purchases as [tick, costs] (tick)}
-            {#each [['Development', costs.development], ['Marketing', costs.marketing], ['Deployments', costs.deployment]] as [label, amount] (label)}
+            {#each [['Development', costs.development], ['Marketing', costs.marketing], ['Deployments', costs.deployment], ['Operations', costs.operations]] as [label, amount] (label)}
               {#if Number(amount) > 0}<div><dt>{sampleTime(tick)} · {t(String(label))}</dt><dd>−{currency(Number(amount))}</dd></div>{/if}
             {/each}
           {/each}

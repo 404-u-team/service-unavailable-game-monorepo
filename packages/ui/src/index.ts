@@ -5,6 +5,7 @@ export { default as Badge } from './Badge.svelte';
 export { default as Button } from './Button.svelte';
 export { default as Chart } from './Chart.svelte';
 export { default as Checkbox } from './Checkbox.svelte';
+export { default as ChoiceCards, type ChoiceCard } from './ChoiceCards.svelte';
 export { default as Dashboard } from './Dashboard.svelte';
 export { default as DashboardWidget } from './DashboardWidget.svelte';
 export { default as Disclosure } from './Disclosure.svelte';

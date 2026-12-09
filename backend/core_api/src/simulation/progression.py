@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from random import Random
 from typing import Literal
 from uuid import UUID
@@ -177,7 +178,15 @@ def drill(game: Game) -> None:
     )
 
 
-def advance(game: Game, steps: int) -> None:
+def advance(
+    game: Game, steps: int, *, claim: Callable[[str, float], None] | None = None
+) -> None:
+    def credit(region: str, users: float) -> None:
+        if claim is None:
+            acquire(game, region, users)
+        else:
+            claim(region, users)
+
     product = product_settings(game)
     for _ in range(steps):
         game.tick += 1
@@ -187,7 +196,7 @@ def advance(game: Game, steps: int) -> None:
             advance_migration(game)
         for event in game.incidents:
             if (
-                event.kind != "capacity"
+                event.kind not in {"capacity", "ddos"}
                 and event.resolution is None
                 and not (event.kind == "migration" and game.migration)
                 and game.tick >= event.end
@@ -211,8 +220,11 @@ def advance(game: Game, steps: int) -> None:
                     * (1 - phase)
                     / campaign["duration"]
                 )
-                game.audience += acquired
-                if product.north_america:
+                if game.start_market:
+                    credit(game.start_market, acquired)
+                else:
+                    game.audience += acquired
+                if product.north_america and not game.start_market:
                     game.north_america_audience += (
                         acquired * BUSINESS["expansion_acquisition_share"]
                     )
@@ -242,7 +254,7 @@ def advance(game: Game, steps: int) -> None:
                         if plan.allocations
                         else plan.audience
                     )
-                    acquire(game, region, audience * weight)
+                    credit(region, audience * weight)
             if elapsed >= plan.duration:
                 finished.append(key)
                 add_event(
@@ -296,44 +308,63 @@ def advance(game: Game, steps: int) -> None:
             + game.strain * 0.13
             + (ads["churn"] * eligible_share if ads else 0)
         )
-        base_population = game.audience - sum(game.market_audience.values())
-        if "north_america" in game.launched_markets and not product.north_america:
-            base_population -= game.north_america_audience
-        organic_acquisition = (
-            max(0, base_population) * growth * adoption(game, "europe") / TICKS_PER_DAY
-        )
-        churned = game.audience * churn / TICKS_PER_DAY
-        retained = 1 - churn / TICKS_PER_DAY
-        game.audience = max(
-            50, game.subscribers, game.audience - churned + organic_acquisition
-        )
-        game.north_america_audience *= retained
-        game.market_audience = {
-            key: users * retained for key, users in game.market_audience.items()
-        }
-        if product.north_america:
-            game.north_america_audience += (
-                organic_acquisition * BUSINESS["expansion_acquisition_share"]
+        if game.start_market:
+            retained = max(
+                1 - churn / TICKS_PER_DAY,
+                game.subscribers / max(1, game.audience),
             )
-        for region, population in regional_audience(game, game.audience):
-            if (
-                region not in active_markets(game)
-                or region == "europe"
-                or (region == "north_america" and product.north_america)
-            ):
-                continue
-            profile = REGIONS[region]
-            room = max(0.0, 1 - population / profile["potential"])
-            acquire(
-                game,
-                region,
-                (population + 300)
-                * growth
-                * profile["organic"]
-                * adoption(game, region)
-                * room
-                / TICKS_PER_DAY,
+            churned = game.audience * (1 - retained)
+            game.market_audience = {
+                key: users * retained for key, users in game.market_audience.items()
+            }
+            game.audience = sum(game.market_audience.values())
+            for region, population in regional_audience(game, game.audience):
+                profile = REGIONS[region]
+                credit(
+                    region,
+                    (population + 300)
+                    * growth * profile["organic"] * adoption(game, region)
+                    * max(0, 1 - population / profile["potential"]) / TICKS_PER_DAY,
+                )
+        else:
+            base_population = game.audience - sum(game.market_audience.values())
+            if "north_america" in game.launched_markets and not product.north_america:
+                base_population -= game.north_america_audience
+            organic_acquisition = (
+                max(0, base_population) * growth * adoption(game, "europe") / TICKS_PER_DAY
             )
+            churned = game.audience * churn / TICKS_PER_DAY
+            retained = 1 - churn / TICKS_PER_DAY
+            game.audience = max(
+                50, game.subscribers, game.audience - churned + organic_acquisition
+            )
+            game.north_america_audience *= retained
+            game.market_audience = {
+                key: users * retained for key, users in game.market_audience.items()
+            }
+            if product.north_america:
+                game.north_america_audience += (
+                    organic_acquisition * BUSINESS["expansion_acquisition_share"]
+                )
+            for region, population in regional_audience(game, game.audience):
+                if (
+                    region not in active_markets(game)
+                    or region == "europe"
+                    or (region == "north_america" and product.north_america)
+                ):
+                    continue
+                profile = REGIONS[region]
+                room = max(0.0, 1 - population / profile["potential"])
+                acquire(
+                    game,
+                    region,
+                    (population + 300)
+                    * growth
+                    * profile["organic"]
+                    * adoption(game, region)
+                    * room
+                    / TICKS_PER_DAY,
+                )
         premium_latency = max(
             0, metrics.latency - BUSINESS["premium_latency_threshold"]
         )
@@ -410,7 +441,7 @@ def roll_event(game: Game) -> None:
         game.tick < 30
         or game.tick % 8
         or any(
-            event.resolution is None and event.kind != "capacity"
+            event.resolution is None and event.kind not in {"capacity", "ddos"}
             for event in game.incidents
         )
     ):
